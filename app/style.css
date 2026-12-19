@@ -837,3 +837,9 @@ form small {
     font-size: 12px;
   }
 }
+
+.sopranosPlayer { display: grid; gap: 14px; margin: 20px 0; }
+.sopranosControls { display: flex; flex-wrap: wrap; align-items: end; gap: 10px; }
+.sopranosControls label { display: grid; gap: 5px; font-size: 13px; }
+.sopranosControls select { min-width: 90px; max-width: 220px; padding: 9px; border-radius: 8px; }
+.sopranosPlayer video { display: block; width: 100%; aspect-ratio: 16 / 9; background: #000; }
