@@ -1,12 +1,21 @@
 """Local WCinema adapter for The Sopranos. No video bytes pass through this server."""
 import os
+import asyncio
+import html
+import logging
 import re
+import secrets
 import socket
+import threading
 import time
 import unicodedata
 from urllib.parse import urlparse
+from urllib.parse import urlsplit
 
-from fastapi import FastAPI, HTTPException, Query
+import httpx
+
+from fastapi import FastAPI, HTTPException, Query, Request
+from fastapi.responses import JSONResponse, Response, StreamingResponse
 from fastapi.middleware.cors import CORSMiddleware
 from HdRezkaApi import HdRezkaApi
 from HdRezkaApi.search import HdRezkaSearch
@@ -21,11 +30,17 @@ class TimedRequests:
     @staticmethod
     def get(*args, **kwargs):
         kwargs.setdefault("timeout", 12)
+        proxy = os.getenv("REZKA_PROXY_URL")
+        if proxy:
+            kwargs["proxies"] = {"http": proxy, "https": proxy}
         return requests.get(*args, **kwargs)
 
     @staticmethod
     def post(*args, **kwargs):
         kwargs.setdefault("timeout", 12)
+        proxy = os.getenv("REZKA_PROXY_URL")
+        if proxy:
+            kwargs["proxies"] = {"http": proxy, "https": proxy}
         return requests.post(*args, **kwargs)
 
 
@@ -40,7 +55,11 @@ def resolve_with_fallback(host, port, *args, **kwargs):
     try:
         return _getaddrinfo(host, port, *args, **kwargs)
     except socket.gaierror:
-        if host not in {"rezka.ag", "hdrezka.ag"}:
+        origin_host = urlparse(os.getenv("REZKA_ORIGIN", "https://rezka.ag/")).hostname
+        allowed = {"rezka.ag", "hdrezka.ag"}
+        if origin_host:
+            allowed.add(origin_host)
+        if host not in allowed:
             raise
         cached = _dns_cache.get(host)
         if cached and time.monotonic() - cached[1] < 600:
@@ -64,6 +83,181 @@ def resolve_with_fallback(host, port, *args, **kwargs):
 socket.getaddrinfo = resolve_with_fallback
 
 app = FastAPI(title="WCinema local player")
+
+# The iframe resolver runs on the VPS; the Mini App only receives public URLs.
+_player_cache = {}
+_player_log = logging.getLogger("uvicorn.error")
+_video_tokens = {}
+_video_lock = threading.Lock()
+_VIDEO_TOKEN_TTL = 4 * 3600
+_VIDEO_TOKEN_MAX = 200
+_VIDEO_CHUNK_SIZE = 256 * 1024
+
+
+def proxy_video_enabled():
+    return os.getenv("PROXY_VIDEO", "").strip().lower() in {"1", "true", "yes"}
+
+
+def register_video_token(url, request=None):
+    now = time.monotonic()
+    token = secrets.token_urlsafe(24)
+    with _video_lock:
+        expired = [key for key, (_, ts) in _video_tokens.items() if now - ts >= _VIDEO_TOKEN_TTL]
+        for key in expired:
+            _video_tokens.pop(key, None)
+        while len(_video_tokens) >= _VIDEO_TOKEN_MAX:
+            oldest = min(_video_tokens, key=lambda key: _video_tokens[key][1])
+            _video_tokens.pop(oldest, None)
+        _video_tokens[token] = (url, now)
+    public_base = os.getenv("PUBLIC_VIDEO_BASE", "").strip().rstrip("/")
+    if public_base:
+        return f"{public_base}/api/video/{token}.mp4"
+    if request is not None:
+        return str(request.base_url).rstrip("/") + f"/api/video/{token}.mp4"
+    return f"/api/video/{token}.mp4"
+
+
+def get_video_url(token):
+    now = time.monotonic()
+    with _video_lock:
+        entry = _video_tokens.get(token)
+        if not entry:
+            return None
+        url, ts = entry
+        if now - ts >= _VIDEO_TOKEN_TTL:
+            _video_tokens.pop(token, None)
+            return None
+        return url
+
+
+def _iframe_url(value):
+    if not isinstance(value, str):
+        return None
+    value = re.sub(r"\s+", "", html.unescape(value))
+    if value.startswith("//"):
+        value = "https:" + value
+    parsed = urlsplit(value)
+    if parsed.scheme not in {"http", "https"} or not parsed.netloc:
+        return None
+    return value
+
+
+def _player_links(source, payload):
+    if source == "kinobox":
+        rows = payload if isinstance(payload, list) else payload.get("data", []) if isinstance(payload, dict) else []
+        fields = ("iframeUrl", "iframe_url", "iframe", "url")
+    elif source == "alloha":
+        rows = [payload.get("data", {})] if isinstance(payload, dict) else []
+        fields = ("iframe_url",)
+    elif source == "videocdn":
+        rows = payload.get("data", []) if isinstance(payload, dict) else []
+        fields = ("iframe_url",)
+    else:
+        rows = payload.get("results", []) if isinstance(payload, dict) else []
+        fields = ("link",)
+    if isinstance(rows, dict):
+        rows = [rows]
+    links = []
+    for row in rows if isinstance(rows, list) else []:
+        if not isinstance(row, dict):
+            continue
+        for field in fields:
+            url = _iframe_url(row.get(field))
+            if url and url not in [item["iframeUrl"] for item in links]:
+                item = {"source": source, "iframeUrl": url}
+                name = row.get("name") or row.get("balancer") or row.get("title")
+                if isinstance(name, str) and name.strip():
+                    item["name"] = name.strip()
+                links.append(item)
+    return links
+
+
+@app.get("/api/players/{kinopoisk_id}")
+async def resolve_player(kinopoisk_id: int):
+    if kinopoisk_id <= 0:
+        raise HTTPException(400, "invalid_kinopoisk_id")
+    now = time.monotonic()
+    cached = _player_cache.get(kinopoisk_id)
+    if cached and cached[0] > now:
+        return cached[1]
+
+    domain = os.getenv("DOMAIN", "").strip()
+    sources = {
+        "kinobox": ("https://api.kinobox.tv/api/players", {"kinopoisk": kinopoisk_id, "domain": domain}),
+        "alloha": ("https://api.alloha.tv/", {"token": os.getenv("ALLOHA_TOKEN", ""), "kp": kinopoisk_id}),
+        "videocdn": ("https://api.videocdn.tv/api/short", {"api_token": os.getenv("VIDEOCDN_TOKEN", ""), "kinopoisk_id": kinopoisk_id}),
+        "kodik": ("https://kodik-api.com/search", {"token": os.getenv("KODIK_TOKEN", ""), "kinopoisk_id": kinopoisk_id}),
+    }
+    started = time.monotonic()
+    proxy = os.getenv("PLAYER_PROXY_URL") or None
+    async with httpx.AsyncClient(follow_redirects=True, proxy=proxy) as client:
+        async def fetch(source, url, params):
+            source_started = time.monotonic()
+            if source != "kinobox" and not (params.get("token") or params.get("api_token")):
+                _player_log.info("source=%s status=skipped_no_token tookMs=0 count=0", source)
+                return source, []
+            try:
+                headers = {"Accept": "application/json", "User-Agent": "Mozilla/5.0"}
+                if source == "kinobox" and domain:
+                    headers.update({"Origin": f"https://{domain}", "Referer": f"https://{domain}/"})
+                response = await client.get(url, params=params, headers=headers, timeout=2.5)
+                body_prefix = response.text[:500].replace("\n", " ") if source == "kinobox" else ""
+                response.raise_for_status()
+                try:
+                    links = _player_links(source, response.json())
+                except ValueError:
+                    links = []
+                _player_log.info("source=%s status=%s tookMs=%s count=%s body=%r", source,
+                                 response.status_code, round((time.monotonic() - source_started) * 1000),
+                                 len(links), body_prefix)
+                return source, links
+            except asyncio.CancelledError:
+                _player_log.info("source=%s status=cancelled tookMs=%s count=0", source,
+                                 round((time.monotonic() - source_started) * 1000))
+                raise
+            except httpx.HTTPStatusError as exc:
+                _player_log.info("source=%s status=%s tookMs=%s count=0 body=%r", source,
+                                 exc.response.status_code, round((time.monotonic() - source_started) * 1000),
+                                 exc.response.text[:500].replace("\n", " ") if source == "kinobox" else "")
+                return source, []
+            except Exception as exc:
+                _player_log.info("source=%s status=%s tookMs=%s count=0 error=%s", source,
+                                 type(exc).__name__, round((time.monotonic() - source_started) * 1000), str(exc)[:160])
+                return source, []
+
+        tasks = {asyncio.create_task(fetch(name, *spec)) for name, spec in sources.items()}
+        collected = []
+        winner = None
+        try:
+            deadline = started + 4
+            while tasks and winner is None:
+                done, tasks = await asyncio.wait(tasks, timeout=max(0, deadline - time.monotonic()), return_when=asyncio.FIRST_COMPLETED)
+                if not done:
+                    break
+                for task in done:
+                    source, links = task.result()
+                    if links:
+                        collected.extend(links)
+                        if winner is None:
+                            winner = links[0]
+                # Include results already completed before cancellation, including same tick.
+                ready = {task for task in tasks if task.done()}
+                tasks -= ready
+                for task in ready:
+                    source, links = task.result()
+                    collected.extend(links)
+            if winner:
+                alternatives = [item for item in collected if item is not winner]
+                result = {"source": winner["source"], "iframeUrl": winner["iframeUrl"],
+                          "alternatives": alternatives, "tookMs": round((time.monotonic() - started) * 1000)}
+                _player_cache[kinopoisk_id] = (time.monotonic() + 600, result)
+                _player_log.info("%s won for %s in %sms", winner["source"], kinopoisk_id, result["tookMs"])
+                return result
+            return JSONResponse(status_code=502, content={"error": "no_source"})
+        finally:
+            for task in tasks:
+                task.cancel()
+            await asyncio.gather(*tasks, return_exceptions=True)
 app.add_middleware(
     CORSMiddleware,
     allow_origins=["http://localhost:3000", "http://127.0.0.1:3000"],
@@ -224,6 +418,7 @@ def title_info(
 
 @app.get("/api/stream")
 def title_stream(
+    request: Request,
     title: str = Query(min_length=1, max_length=150),
     original: str = Query(default="", max_length=150),
     year: int = Query(default=0, ge=0, le=2100),
@@ -244,7 +439,7 @@ def title_stream(
             item = rezka.getStream(str(season), str(episode), translation=translation or None)
         else:
             item = rezka.getStream(translation=translation or None)
-        return stream_payload(item, serial)
+        return stream_payload(item, serial, request)
     except FetchFailed as exc:
         raise HTTPException(502, "Источник не отдал адрес видео") from exc
     except HTTPException:
@@ -254,12 +449,17 @@ def title_stream(
 
 
 def video_duration(url):
+    final_url = url
+
     def read(start, count):
+        nonlocal final_url
         response = requests.get(
-            url,
+            final_url,
             headers={"Range": f"bytes={start}-{start + count - 1}"},
             timeout=8,
+            allow_redirects=True,
         )
+        final_url = response.url or final_url
         if response.status_code != 206:
             raise ValueError("Video source does not support byte ranges")
         match = re.fullmatch(r"bytes \d+-\d+/(\d+)", response.headers.get("Content-Range", ""))
@@ -293,12 +493,12 @@ def video_duration(url):
                 duration = int.from_bytes(block[position + 32:position + 40], "big")
             if not scale:
                 raise ValueError("Invalid MP4 timescale")
-            return duration / scale
+            return duration / scale, final_url
         offset += size
     raise ValueError("MP4 metadata was not found")
 
 
-def stream_payload(item, serial=False):
+def stream_payload(item, serial=False, request=None):
     videos = getattr(item, "videos", {}) or {}
     choices = []
     for quality, urls in videos.items():
@@ -311,14 +511,84 @@ def stream_payload(item, serial=False):
     if not choices:
         raise HTTPException(404, "Прямой поток недоступен")
     minimum = 15 * 60 if serial else 20 * 60
+    use_proxy = proxy_video_enabled()
     for choice in reversed(choices):
         try:
-            seconds = video_duration(choice["url"])
+            seconds, resolved_url = video_duration(choice["url"])
             if seconds >= minimum:
-                return {"streams": [choice], "duration": round(seconds)}
+                stream_url = (
+                    register_video_token(resolved_url, request)
+                    if use_proxy
+                    else choice["url"]
+                )
+                return {
+                    "streams": [{"quality": choice["quality"], "url": stream_url}],
+                    "duration": round(seconds),
+                }
         except (requests.RequestException, ValueError):
             continue
     raise HTTPException(404, "Полное видео не найдено")
+
+
+def _proxy_response_headers(upstream):
+    headers = {
+        "Accept-Ranges": "bytes",
+        "Cache-Control": "private, max-age=3600",
+    }
+    for name in ("Content-Type", "Content-Length", "Content-Range"):
+        value = upstream.headers.get(name)
+        if value:
+            headers[name] = value
+    headers.setdefault("Content-Type", "video/mp4")
+    return headers
+
+
+@app.api_route("/api/video/{token}.mp4", methods=["GET", "HEAD"])
+def proxy_video(token: str, request: Request):
+    url = get_video_url(token)
+    if not url:
+        raise HTTPException(404, "Ссылка на видео устарела")
+    upstream_headers = {}
+    range_header = request.headers.get("range")
+    if range_header:
+        upstream_headers["Range"] = range_header
+    elif request.method == "HEAD":
+        upstream_headers["Range"] = "bytes=0-0"
+    try:
+        upstream = requests.get(
+            url,
+            headers=upstream_headers,
+            stream=True,
+            timeout=(10, 30),
+            allow_redirects=True,
+        )
+    except requests.RequestException as exc:
+        raise HTTPException(502, "Не удалось подключиться к видеопотоку") from exc
+
+    if upstream.status_code not in (200, 206, 416):
+        status = upstream.status_code
+        upstream.close()
+        raise HTTPException(502, f"Видеопоток недоступен ({status})")
+
+    headers = _proxy_response_headers(upstream)
+    if request.method == "HEAD":
+        upstream.close()
+        return Response(status_code=200, headers=headers)
+
+    def iter_bytes():
+        try:
+            for chunk in upstream.iter_content(chunk_size=_VIDEO_CHUNK_SIZE):
+                if chunk:
+                    yield chunk
+        finally:
+            upstream.close()
+
+    return StreamingResponse(
+        iter_bytes(),
+        status_code=upstream.status_code,
+        headers=headers,
+        media_type=headers.get("Content-Type", "video/mp4"),
+    )
 
 
 @app.get("/health")
@@ -338,6 +608,7 @@ def sopranos():
 
 @app.get("/api/sopranos/stream")
 def stream(
+    request: Request,
     season: int = Query(ge=1, le=50),
     episode: int = Query(ge=1, le=100),
     translation: str = Query(default="", max_length=30),
@@ -351,7 +622,7 @@ def stream(
         if translation and translation not in {t["id"] for t in info["translations"]}:
             raise HTTPException(400, "Неизвестная озвучка")
         item = rezka.getStream(str(season), str(episode), translation=translation or None)
-        return stream_payload(item, True)
+        return stream_payload(item, True, request)
     except HTTPException:
         raise
     except Exception as exc:
