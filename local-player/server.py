@@ -246,7 +246,7 @@ def title_stream(
             item = rezka.getStream(translation=translation or None)
         return stream_payload(item, serial)
     except FetchFailed as exc:
-        raise HTTPException(404, "Полное видео не найдено") from exc
+        raise HTTPException(502, "Источник не отдал адрес видео") from exc
     except HTTPException:
         raise
     except Exception as exc:

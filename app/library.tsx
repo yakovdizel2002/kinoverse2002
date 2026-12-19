@@ -333,6 +333,10 @@ export function CatalogPlayer({ film, en }: { film: Film; en: boolean }) {
         setUnavailable(true);
         return;
       }
+      if (response.status === 502) {
+        setError(en ? "The source did not return a video link" : "Источник не отдал ссылку на видео");
+        return;
+      }
       if (!response.ok) throw Error();
       const result: { streams: { quality: string; url: string }[] } = await response.json();
       const videos = result.streams.filter((item) => /\.mp4(?:[?#]|$)/i.test(item.url));
@@ -372,7 +376,7 @@ export function CatalogPlayer({ film, en }: { film: Film; en: boolean }) {
       setTranslation(info.translations[0]?.id || "");
       if (info.kind === "movie") await play(info, 0, 0, info.translations[0]?.id || "");
     } catch {
-      setError(en ? "Source unavailable for this title" : "Источник для этой карточки не найден");
+      setError(en ? "Could not reach the video source" : "Не удалось связаться с источником видео");
     } finally {
       setBusy(false);
     }
