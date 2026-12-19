@@ -1,0 +1,15 @@
+[Unit]
+Description=WCinema playback API
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=wcinema
+WorkingDirectory=/opt/wcinema/local-player
+ExecStart=/opt/wcinema/local-player/.venv/bin/uvicorn server:app --host 127.0.0.1 --port 8000
+Restart=always
+RestartSec=3
+
+[Install]
+WantedBy=multi-user.target
