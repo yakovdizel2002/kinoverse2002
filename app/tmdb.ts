@@ -14,7 +14,7 @@ type Item = {
   wide: string;
   overview: string;
   rating: number;
-  cast?: { name: string; character: string; photo: string }[];
+  cast?: { id: number; name: string; character: string; photo: string }[];
 };
 const genres: Record<number, string[]> = {
   28: ["Боевик", "Action"],

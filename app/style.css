@@ -744,3 +744,157 @@ form small {
   font-size: 11px;
   margin: 0 0 18px;
 }
+.watchRow {
+  margin: 30px 0;
+}
+.screenings {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 16px;
+}
+.screenings button {
+  position: relative;
+  overflow: hidden;
+  border-radius: 17px;
+  aspect-ratio: 2;
+  align-items: end;
+  justify-content: start;
+  text-align: left;
+  padding: 18px;
+  background: #221a32;
+}
+.screenings button img,
+.screenings button:after {
+  position: absolute;
+  inset: 0;
+  height: 100%;
+  width: 100%;
+  object-fit: cover;
+  transition: transform 0.35s;
+}
+.screenings button:hover img {
+  transform: scale(1.05);
+}
+.screenings button:after {
+  content: "";
+  background: linear-gradient(transparent 20%, #0d0911ee);
+}
+.screenings button div,
+.screenings button span {
+  z-index: 1;
+}
+.screenings button span,
+.communityScore b {
+  background: #8955ef;
+  border-radius: 50%;
+  width: 42px;
+  height: 42px;
+  display: grid;
+  place-items: center;
+  flex: none;
+  color: white;
+}
+.screenings small {
+  color: #e2dce9;
+  margin-top: 3px;
+}
+.badge {
+  position: absolute;
+  bottom: 9px;
+  left: 8px;
+  font-size: 12px;
+  padding: 5px 9px;
+  border-radius: 8px;
+  background: #713ad9;
+  color: white;
+}
+.communityScore {
+  padding: 12px;
+  background: #272134;
+  border: 1px solid #43305d;
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  border-radius: 14px;
+  margin: 17px 0;
+}
+.communityScore b {
+  font-size: 20px;
+  letter-spacing: -1px;
+}
+.communityScore small {
+  color: #c9bddc;
+}
+.player video {
+  width: 100%;
+  max-height: 58vh;
+  display: block;
+  background: black;
+  border-radius: 14px;
+}
+.player .primary {
+  width: 100%;
+}
+.player small {
+  flex-wrap: wrap;
+  font-size: 11px;
+  gap: 4px;
+  margin-top: 9px;
+}
+.peopleGrid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(135px, 1fr));
+  gap: 24px 12px;
+  margin: 24px 0;
+}
+.peopleGrid button {
+  flex-direction: column;
+  text-align: center;
+  overflow-wrap: anywhere;
+  min-width: 0;
+  font-size: 14px;
+}
+.peopleGrid img {
+  width: 86%;
+  aspect-ratio: 1;
+  border-radius: 50%;
+  object-fit: cover;
+  object-position: 50% 30%;
+  background: #272134;
+}
+.actorBody {
+  padding-top: 20px;
+}
+.actorBody .by {
+  margin: 20px 0;
+}
+.actorBody .portrait {
+  width: 74px;
+  height: 74px;
+}
+.body .meta {
+  flex-wrap: wrap;
+}
+@media (max-width: 750px) {
+  .screenings {
+    display: flex;
+    gap: 12px;
+    overflow-x: auto;
+    scrollbar-width: none;
+    scroll-snap-type: x mandatory;
+  }
+  .screenings button {
+    flex: 0 0 78%;
+    padding: 14px;
+    scroll-snap-align: start;
+  }
+  .peopleGrid {
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+  }
+  .peopleGrid button {
+    font-size: 12px;
+  }
+  .watchRow {
+    margin: 22px 0;
+  }
+}

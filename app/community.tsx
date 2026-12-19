@@ -256,6 +256,7 @@ export function Feed({
         before,
         film: remove,
       });
+      if (remove) window.dispatchEvent(new Event("wc-scores"));
       save((old) => (before ? [...old, ...r.posts] : r.posts));
       next(r.posts.length === 40);
     } catch {

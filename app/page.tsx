@@ -39,11 +39,30 @@ type Note = {
   film?: Film;
 };
 const fields = ["want", "like", "seen"] as const;
-const normalize = (s: string) =>
-  s
-    .toLowerCase()
-    .replaceAll("ё", "е")
-    .replace(/[^а-яa-z0-9]/g, "");
+import {
+  aliases,
+  actors,
+  Directory,
+  Filmography,
+  Person,
+  collection,
+  normalize,
+  Player,
+  sources,
+  CommunityScore,
+  useScores,
+} from "./library";
+const ruLibrary = collection(false),
+  enLibrary = collection(true);
+const ruFilms = [...catalog, ...ruLibrary],
+  enFilms = [...translated, ...enLibrary];
+const index = new Map(
+  ruFilms.map((f, i) => [
+    f[0],
+    normalize([f[1], f[8], enFilms[i][1]].join(" ")),
+  ]),
+);
+const codes = new Map(Object.entries(aliases).map(([m, id]) => [id, m]));
 function Score({ film }: { film: Film }) {
   return (
     <span className="score">
@@ -56,7 +75,7 @@ export default function App() {
   const [revision, refresh] = useState(0);
   const [tab, go] = useState(0),
     [slide, setSlide] = useState(0),
-    [selected, open] = useState<Film | null>(null);
+    [selected, selectFilm] = useState<Film | null>(null);
   const [notes, setNotes] = useState<Record<string, Note>>({}),
     [warning, warn] = useState(false);
   const [kind, pick] = useState(0),
@@ -70,35 +89,37 @@ export default function App() {
   const [en, language] = useState(false);
   const t = (ru: string, english: string) => (en ? english : ru);
   const remote = useCatalog(en, tab === 1 || tab === 2 ? q.trim() : "");
-  const base = en ? translated : catalog;
-  const local = Object.values(notes).flatMap((n) => (n.film ? [n.film] : []));
+  const scores = useScores(revision);
+  const [person, pickPerson] = useState<Person | null>(null);
+  const [mode, section] = useState(0);
+  const [limit, more] = useState(36);
+  const base = en ? enFilms : ruFilms;
+  const library = en ? enLibrary : ruLibrary;
+  const byId = new Map(base.map((f) => [f[0], f]));
+  const saved = Object.values(notes).flatMap((n) => (n.film ? [n.film] : []));
+  const canonical = (f: Film) => byId.get(aliases[f[0]] || f[0]) || f;
+  const trends = [
+    ...new Map(remote.items.map(canonical).map((f) => [f[0], f])).values(),
+  ];
   const films = [
     ...new Map(
-      [...base, ...local, ...remote.items].map((f) => [f[0], f]),
+      [...base, ...saved, ...trends].map((f) => [f[0], canonical(f)]),
     ).values(),
   ];
-  const trends = Array.from(
-    new Map(
-      remote.items
-        .filter(
-          (f) =>
-            !base.some(
-              (b) =>
-                b[2] === f[2] &&
-                [b[1], b[8]].some((title) =>
-                  [f[1], f[8]].some(
-                    (x) =>
-                      x &&
-                      normalize(title) &&
-                      normalize(title) === normalize(x),
-                  ),
-                ),
-            ),
-        )
-        .map((f) => [f[0], f]),
-    ).values(),
-  );
-  const visible = tab === 3 ? films : [...trends, ...base];
+  const visible =
+    tab === 3
+      ? films
+      : mode === 2
+        ? library.slice(0, 3)
+        : [...new Map([...trends, ...base].map((f) => [f[0], f])).values()];
+  const remoteIds = new Set(trends.map((f) => f[0]));
+  function open(f: Film | null) {
+    pickPerson(null);
+    selectFilm(f ? canonical(f) : null);
+  }
+  useEffect(() => {
+    more(36);
+  }, [kind, year, genre, country, sort, tab, mode, q, en]);
   const sections = en
     ? ["Home", "Search", "Catalog", "Library", "Profile"]
     : ruSections;
@@ -110,7 +131,7 @@ export default function App() {
   const [details, setDetails] = useState<{
     key: string;
     overview: string;
-    cast?: { name: string; character: string; photo: string }[];
+    cast?: { id: number; name: string; character: string; photo: string }[];
   } | null>(null);
   const detailKey = movie?.[0] + "-" + en;
   useEffect(() => {
@@ -124,7 +145,7 @@ export default function App() {
   useEffect(() => {
     if (!movie) return;
     const controller = new AbortController();
-    lookup(movie[0], en, controller.signal)
+    lookup(codes.get(movie[0]) || movie[0], en, controller.signal)
       .then((data) => {
         if (!controller.signal.aborted)
           setDetails({
@@ -133,7 +154,10 @@ export default function App() {
             cast: data.cast,
           });
       })
-      .catch(() => {});
+      .catch(() => {
+        if (!controller.signal.aborted)
+          setDetails({ key: detailKey, overview: movie[7] });
+      });
     return () => controller.abort();
   }, [detailKey, en]);
   function toggleLanguage() {
@@ -159,10 +183,10 @@ export default function App() {
     }
   }, [key]);
   useEffect(() => {
-    if (movie && dialog.current) dialog.current.scrollTop = 0;
-    if (movie) dialog.current?.showModal();
+    if ((movie || person) && dialog.current) dialog.current.scrollTop = 0;
+    if (movie || person) dialog.current?.showModal();
     else dialog.current?.close();
-  }, [movie]);
+  }, [movie, person]);
   function update(f: Film, patch: Note) {
     if (!account && ("rating" in patch || "review" in patch)) return;
     const fresh = {
@@ -183,6 +207,7 @@ export default function App() {
   }
   function navigate(i: number, k = 0) {
     go(i);
+    section(0);
     pick(k);
     query("");
     setGenre("");
@@ -216,6 +241,9 @@ export default function App() {
           <div className="poster">
             <img loading="lazy" src={art(f)} alt="" />
             <Score film={f} />
+            {sources[f[0]] && (
+              <span className="badge">▶ {t("Смотреть", "Watch")}</span>
+            )}
           </div>
           <strong>{f[1]}</strong>
           <small>
@@ -265,10 +293,9 @@ export default function App() {
         (!genre || genre === f[4]) &&
         (!country || country === f[9]) &&
         (!year || year === String(f[2])) &&
-        (Boolean(f[10]) ||
-          normalize(
-            f[1] + f[8] + catalog.find((o) => o[0] === f[0])?.[1],
-          ).includes(normalize(q))),
+        (!q.trim() ||
+          remoteIds.has(f[0]) ||
+          index.get(f[0])?.includes(normalize(q))),
     )
     .sort((a, b) =>
       sort === t("По рейтингу", "Top rated")
@@ -409,6 +436,25 @@ export default function App() {
                 </button>
               </div>
             </div>
+            <div className="watchRow">
+              <div className="heading">
+                <h2>{t("Смотреть бесплатно", "Watch for free")}</h2>
+              </div>
+              <div className="screenings">
+                {library.slice(0, 3).map((f, i) => (
+                  <button key={f[0]} onClick={() => open(f)}>
+                    <img alt="" src={art(f, true)} />
+                    <span>▶</span>
+                    <div>
+                      <b>{f[1]}</b>
+                      <small>
+                        {f[2]} · {["9:56", "14:48", "10:54"][i]}
+                      </small>
+                    </div>
+                  </button>
+                ))}
+              </div>
+            </div>
             {row(
               t("Сейчас в тренде", "Trending now"),
               trends.length ? trends : popular.map((i) => films[i]),
@@ -503,113 +549,155 @@ export default function App() {
               </>
             ) : (
               <>
-                {tab === 3 ? (
+                {tab === 2 && (
                   <div className="chips">
-                    {lists.map((l, i) => (
+                    {[
+                      t("Каталог", "Catalog") + " · " + base.length,
+                      t("Актёры", "Actors") + " · " + actors.length,
+                      t("Смотреть бесплатно", "Watch for free") + " · 3",
+                    ].map((l, i) => (
                       <button
-                        className={list === i ? "on" : ""}
-                        key={l}
-                        onClick={() => show(i)}
+                        className={mode === i ? "on" : ""}
+                        key={i}
+                        onClick={() => {
+                          navigate(2);
+                          section(i);
+                        }}
                       >
                         {l}
                       </button>
                     ))}
                   </div>
+                )}
+                {tab === 2 && mode === 1 ? (
+                  <Directory en={en} pick={pickPerson} />
                 ) : (
                   <>
-                    <label>
-                      <Search />
-                      <input
-                        autoFocus={tab === 1}
-                        placeholder={t(
-                          "Название на русском или английском",
-                          "Title in English or Russian",
-                        )}
-                        value={q}
-                        onChange={(e) => query(e.target.value)}
-                      />
-                      {q && (
-                        <button
-                          aria-label={t("Очистить", "Clear")}
-                          onClick={() => query("")}
-                        >
-                          <X />
-                        </button>
-                      )}
-                    </label>
-                    <div className="chips">
-                      {types.map((t, i) => (
-                        <button
-                          className={kind === i ? "on" : ""}
-                          key={t}
-                          onClick={() => pick(i)}
-                        >
-                          {t}
-                        </button>
-                      ))}
+                    {tab === 3 ? (
+                      <div className="chips">
+                        {lists.map((l, i) => (
+                          <button
+                            className={list === i ? "on" : ""}
+                            key={l}
+                            onClick={() => show(i)}
+                          >
+                            {l}
+                          </button>
+                        ))}
+                      </div>
+                    ) : mode === 2 ? null : (
+                      <>
+                        <label>
+                          <Search />
+                          <input
+                            autoFocus={tab === 1}
+                            placeholder={t(
+                              "Название на русском или английском",
+                              "Title in English or Russian",
+                            )}
+                            value={q}
+                            onChange={(e) => query(e.target.value)}
+                          />
+                          {q && (
+                            <button
+                              aria-label={t("Очистить", "Clear")}
+                              onClick={() => query("")}
+                            >
+                              <X />
+                            </button>
+                          )}
+                        </label>
+                        <div className="chips">
+                          {types.map((t, i) => (
+                            <button
+                              className={kind === i ? "on" : ""}
+                              key={t}
+                              onClick={() => pick(i)}
+                            >
+                              {t}
+                            </button>
+                          ))}
+                        </div>
+                        <div className="filters">
+                          {filter(
+                            t("Жанр", "Genre"),
+                            [...new Set(films.map((f) => f[4]))],
+                            genre,
+                            setGenre,
+                          )}
+                          {filter(
+                            t("Страна", "Country"),
+                            [...new Set(films.map((f) => f[9]))],
+                            country,
+                            setCountry,
+                          )}
+                          {filter(
+                            t("Год", "Year"),
+                            [...new Set(films.map((f) => String(f[2])))]
+                              .sort()
+                              .reverse(),
+                            year,
+                            setYear,
+                          )}
+                          {filter(
+                            t("Сортировка", "Sort by"),
+                            [
+                              t("По рейтингу", "Top rated"),
+                              t("Сначала новые", "Newest first"),
+                            ],
+                            sort,
+                            order,
+                          )}
+                          <button onClick={() => navigate(tab)}>
+                            {t("Сбросить", "Reset")}
+                          </button>
+                        </div>
+                      </>
+                    )}
+                    <div className="grid">
+                      {results.slice(0, limit).map(card)}
                     </div>
-                    <div className="filters">
-                      {filter(
-                        t("Жанр", "Genre"),
-                        [...new Set(films.map((f) => f[4]))],
-                        genre,
-                        setGenre,
-                      )}
-                      {filter(
-                        t("Страна", "Country"),
-                        [...new Set(films.map((f) => f[9]))],
-                        country,
-                        setCountry,
-                      )}
-                      {filter(
-                        t("Год", "Year"),
-                        [...new Set(films.map((f) => String(f[2])))]
-                          .sort()
-                          .reverse(),
-                        year,
-                        setYear,
-                      )}
-                      {filter(
-                        t("Сортировка", "Sort by"),
-                        [
-                          t("По рейтингу", "Top rated"),
-                          t("Сначала новые", "Newest first"),
-                        ],
-                        sort,
-                        order,
-                      )}
-                      <button onClick={() => navigate(tab)}>
-                        {t("Сбросить", "Reset")}
+                    {results.length > limit ? (
+                      <button
+                        className="primary loadmore"
+                        onClick={() => more(limit + 36)}
+                      >
+                        {t("Показать ещё", "Load more")} · {limit} /{" "}
+                        {results.length}
                       </button>
-                    </div>
+                    ) : (
+                      <>
+                        {mode !== 2 &&
+                          tab !== 3 &&
+                          (remote.error || remote.more) && (
+                            <button
+                              disabled={remote.pending}
+                              className="primary loadmore"
+                              onClick={remote.next}
+                            >
+                              {remote.pending
+                                ? "…"
+                                : remote.error
+                                  ? t("Повторить запрос к TMDB", "Retry TMDB")
+                                  : t("Показать ещё", "Load more")}
+                            </button>
+                          )}
+                      </>
+                    )}{" "}
+                    {!results.length && !remote.pending && (
+                      <p>
+                        {tab === 3
+                          ? t(
+                              "Список пока пуст. Загляни в каталог.",
+                              "Your list is empty. Explore the catalog.",
+                            )
+                          : t(
+                              "Ничего не найдено. Попробуй убрать фильтры.",
+                              "No matches. Try clearing filters.",
+                            )}
+                      </p>
+                    )}
                   </>
-                )}
-                <div className="grid">{results.map(card)}</div>
-                {tab !== 3 && (remote.error || remote.more) && (
-                  <button
-                    disabled={remote.pending}
-                    className="primary loadmore"
-                    onClick={remote.next}
-                  >
-                    {remote.pending
-                      ? "…"
-                      : remote.error
-                        ? t("Повторить запрос к TMDB", "Retry TMDB")
-                        : t("Показать ещё", "Load more")}
-                  </button>
-                )}
-                {!results.length && !remote.pending && (
-                  <p>
-                    {tab === 3
-                      ? t(
-                          "Список пока пуст. Загляни в каталог.",
-                          "Your list is empty. Explore the catalog.",
-                        )
-                      : t(
-                          "Ничего не найдено. Попробуй убрать фильтры.",
-                          "No matches. Try clearing filters.",
-                        )}
-                  </p>
                 )}
               </>
             )}
@@ -640,146 +728,183 @@ export default function App() {
           if (e.target === dialog.current) open(null);
         }}
       >
-        {movie && (
-          <div key={movie[0]}>
-            <img className="wide" src={art(movie, true)} alt="" />
-            <button
-              className="close"
-              aria-label={t("Закрыть", "Close")}
-              onClick={() => open(null)}
-            >
-              <X />
-            </button>
-            <div className="body">
-              <h2>{movie[1]}</h2>
-              <div className="meta">
-                <Score film={movie} />
-                {movie[2] || "—"} · {movie[4]} · {movie[6]}
-              </div>
-              <p>{details?.key === detailKey ? details.overview : movie[7]}</p>
-              {details?.key === detailKey && (
-                <small>
-                  This product uses the TMDB API but is not endorsed or
-                  certified by TMDB.
-                </small>
-              )}
-              <small>
-                <Clapperboard size={16} />{" "}
-                {t("Просмотр пока недоступен", "Playback is not available yet")}
-              </small>
-              <div className="chips">
-                {[Bookmark, Heart, Check].map((Icon, i) => (
-                  <button
-                    key={i}
-                    className={note(movie)[fields[i]] ? "on" : ""}
-                    onClick={() =>
-                      update(movie, { [fields[i]]: !note(movie)[fields[i]] })
-                    }
-                  >
-                    <Icon size={16} />
-                    {lists[i]}
-                  </button>
-                ))}
-              </div>
-              {!movie[10] ? (
-                <Cast {...common} film={movie} />
-              ) : details?.key === detailKey && details.cast?.length ? (
-                <div className="cast">
-                  <strong>{t("В ролях", "Cast")}</strong>
-                  <div className="faces">
-                    {details.cast.map((c, i) => (
-                      <div className="performer" key={i}>
-                        {c.photo && (
-                          <img
-                            className="portrait"
-                            src={"https://image.tmdb.org/t/p/w185" + c.photo}
-                            alt=""
-                          />
-                        )}
-                        {c.name}
-                        <small>{c.character}</small>
-                      </div>
-                    ))}
-                  </div>
+        {person ? (
+          <Filmography
+            person={person}
+            en={en}
+            open={open}
+            exclude={movie?.[0]}
+            back={() => pickPerson(null)}
+          />
+        ) : (
+          movie && (
+            <div key={movie[0]}>
+              <img className="wide" src={art(movie, true)} alt="" />
+              <button
+                className="close"
+                aria-label={t("Закрыть", "Close")}
+                onClick={() => open(null)}
+              >
+                <X />
+              </button>
+              <div className="body">
+                <h2>{movie[1]}</h2>
+                <div className="meta">
+                  <Score film={movie} /> TMDB
+                  {movie[2] || "—"} · {movie[4]} · {movie[6]}
                 </div>
-              ) : null}
-              {!account ? (
-                <div className="join">
-                  <p>
+                <CommunityScore film={movie} en={en} scores={scores} />
+                {sources[movie[0]] ? (
+                  <Player
+                    key={key + movie[0]}
+                    profile={key}
+                    film={movie}
+                    en={en}
+                  />
+                ) : null}
+                <p>
+                  {details?.key === detailKey
+                    ? details.overview ||
+                      t("Описание отсутствует", "No synopsis available")
+                    : movie[7] || t("Загружаем описание…", "Loading synopsis…")}
+                </p>
+                {!sources[movie[0]] && (
+                  <small>
+                    <Clapperboard size={16} />{" "}
                     {t(
-                      "Оценки и рецензии доступны после входа через Telegram.",
-                      "Sign in through Telegram to rate and review.",
+                      "Просмотр пока недоступен",
+                      "Playback is not available yet",
                     )}
-                  </p>
-                  <a
-                    className="primary"
-                    href="https://t.me/WCinemaBot?startapp"
-                  >
-                    {t("Открыть в Telegram", "Open in Telegram")}
-                  </a>
-                </div>
-              ) : (
-                <>
-                  <strong>{t("Моя оценка", "My rating")}</strong>
-                  <div className="ratings">
-                    {Array.from({ length: 10 }, (_, i) => (
-                      <button
-                        key={i}
-                        className={note(movie).rating === i + 1 ? "on" : ""}
-                        onClick={() =>
-                          update(movie, {
-                            rating: note(movie).rating === i + 1 ? 0 : i + 1,
-                          })
-                        }
-                      >
-                        {i + 1}
-                      </button>
-                    ))}
-                  </div>
-                  <form
-                    onSubmit={(e) => {
-                      e.preventDefault();
-                      update(movie, {
-                        review: String(
-                          new FormData(e.currentTarget).get("review"),
-                        ).trim(),
-                      });
-                      open(null);
-                      navigate(4);
-                    }}
-                  >
-                    <textarea
-                      name="review"
-                      maxLength={3000}
-                      placeholder={t("Моя рецензия", "My review")}
-                      defaultValue={note(movie).review}
-                    />
-                    <button className="primary">
-                      {t("Сохранить в профиле", "Save to profile")}
+                  </small>
+                )}
+                <div className="chips">
+                  {[Bookmark, Heart, Check].map((Icon, i) => (
+                    <button
+                      key={i}
+                      className={note(movie)[fields[i]] ? "on" : ""}
+                      onClick={() =>
+                        update(movie, { [fields[i]]: !note(movie)[fields[i]] })
+                      }
+                    >
+                      <Icon size={16} />
+                      {lists[i]}
                     </button>
-                    <small>
+                  ))}
+                </div>
+                {details?.key === detailKey && details.cast?.length ? (
+                  <div className="cast">
+                    <strong>{t("В ролях", "Cast")}</strong>
+                    <div className="faces">
+                      {details.cast.map((c, i) => (
+                        <button
+                          type="button"
+                          className="performer"
+                          key={i}
+                          onClick={() =>
+                            pickPerson(
+                              actors.find((a) => a[0] === c.id) || [
+                                c.id,
+                                c.name,
+                                c.name,
+                                c.photo,
+                              ],
+                            )
+                          }
+                        >
+                          {c.photo && (
+                            <img
+                              className="portrait"
+                              src={"https://image.tmdb.org/t/p/w185" + c.photo}
+                              alt=""
+                            />
+                          )}
+                          {c.name}
+                          <small>{c.character}</small>
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+                ) : !movie[10] ? (
+                  <Cast {...common} film={movie} />
+                ) : null}
+                {!account ? (
+                  <div className="join">
+                    <p>
                       {t(
-                        "Сохранится только в этом браузере",
-                        "Saved in this browser only",
+                        "Оценки и рецензии доступны после входа через Telegram.",
+                        "Sign in through Telegram to rate and review.",
                       )}
-                    </small>
-                    {account && (
-                      <Publish
-                        film={movie}
-                        t={t}
-                        rating={note(movie).rating}
-                        done={() => {
-                          refresh((x) => x + 1);
-                          open(null);
-                          navigate(4);
-                        }}
+                    </p>
+                    <a
+                      className="primary"
+                      href="https://t.me/WCinemaBot?startapp"
+                    >
+                      {t("Открыть в Telegram", "Open in Telegram")}
+                    </a>
+                  </div>
+                ) : (
+                  <>
+                    <strong>{t("Моя оценка", "My rating")}</strong>
+                    <div className="ratings">
+                      {Array.from({ length: 10 }, (_, i) => (
+                        <button
+                          key={i}
+                          className={note(movie).rating === i + 1 ? "on" : ""}
+                          onClick={() =>
+                            update(movie, {
+                              rating: note(movie).rating === i + 1 ? 0 : i + 1,
+                            })
+                          }
+                        >
+                          {i + 1}
+                        </button>
+                      ))}
+                    </div>
+                    <form
+                      onSubmit={(e) => {
+                        e.preventDefault();
+                        update(movie, {
+                          review: String(
+                            new FormData(e.currentTarget).get("review"),
+                          ).trim(),
+                        });
+                        open(null);
+                        navigate(4);
+                      }}
+                    >
+                      <textarea
+                        name="review"
+                        maxLength={3000}
+                        placeholder={t("Моя рецензия", "My review")}
+                        defaultValue={note(movie).review}
                       />
-                    )}
-                  </form>
-                </>
-              )}
+                      <button className="primary">
+                        {t("Сохранить в профиле", "Save to profile")}
+                      </button>
+                      <small>
+                        {t(
+                          "Сохранится только в этом браузере",
+                          "Saved in this browser only",
+                        )}
+                      </small>
+                      {account && (
+                        <Publish
+                          film={movie}
+                          t={t}
+                          rating={note(movie).rating}
+                          done={() => {
+                            refresh((x) => x + 1);
+                            open(null);
+                            navigate(4);
+                          }}
+                        />
+                      )}
+                    </form>
+                  </>
+                )}
+              </div>
             </div>
-          </div>
+          )
         )}
       </dialog>
     </>

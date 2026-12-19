@@ -29,15 +29,29 @@ Deno.serve(async (req) => {
     (id && !/^(?:[mt][1-9]\d{0,8}|\d{7,9})$/.test(id))
   )
     return send({}, 400);
-  const path = id
-    ? /^\d/.test(id)
-      ? "find/tt" + id
-      : (id[0] === "m" ? "movie/" : "tv/") + id.slice(1)
-    : q
-      ? "search/multi"
-      : "trending/all/week";
+  const section = params.get("section");
+  const person = params.get("person");
+  if (person && !/^[1-9]\d{0,8}$/.test(person)) return send({}, 400);
+  const path = person
+    ? "person/" + person + "/combined_credits"
+    : section === "films"
+      ? "discover/movie"
+      : section === "people"
+        ? "person/popular"
+        : id
+          ? /^\d/.test(id)
+            ? "find/tt" + id
+            : (id[0] === "m" ? "movie/" : "tv/") + id.slice(1)
+          : q
+            ? "search/multi"
+            : "trending/all/week";
   const url = new URL("https://api.themoviedb.org/3/" + path);
   url.searchParams.set("language", lang);
+  if (section === "films") {
+    url.searchParams.set("vote_count.gte", "500");
+    url.searchParams.set("sort_by", "vote_count.desc");
+    url.searchParams.set("include_adult", "false");
+  }
   if (!id) {
     url.searchParams.set("page", String(page));
     if (q) {
@@ -59,6 +73,32 @@ Deno.serve(async (req) => {
         r.status === 429 ? 429 : 502,
       );
     const data = await r.json();
+    if (person)
+      return send({
+        items: [
+          ...new Map(
+            data.cast
+              .filter(
+                (c) =>
+                  !c.adult &&
+                  c.poster_path &&
+                  c.id &&
+                  ["movie", "tv"].includes(c.media_type),
+              )
+              .sort((a, b) => b.vote_count - a.vote_count)
+              .map((c) => [c.media_type + c.id, clean(c)]),
+          ).values(),
+        ].slice(0, 50),
+      });
+    if (section === "people")
+      return send({
+        people: data.results
+          .filter(
+            (c) =>
+              !c.adult && c.profile_path && c.known_for_department === "Acting",
+          )
+          .map((c) => [c.id, c.name, c.original_name, c.profile_path]),
+      });
     if (id && path.startsWith("find"))
       return send({
         overview:
@@ -70,6 +110,7 @@ Deno.serve(async (req) => {
         (z) => z.iso_639_1 === "en" && z.data.overview,
       )?.data.overview;
       return {
+        imdb: x.imdb_id,
         id: (tv ? "t" : "m") + x.id,
         title: x.title || x.name,
         original: x.original_title || x.original_name,
@@ -81,13 +122,12 @@ Deno.serve(async (req) => {
         genres: x.genre_ids || x.genres?.map((g) => g.id),
         language: x.original_language,
         country: x.origin_country?.[0],
-        cast: x.credits?.cast
-          ?.slice(0, 8)
-          .map((c) => ({
-            name: c.name,
-            character: c.character,
-            photo: c.profile_path,
-          })),
+        cast: x.credits?.cast?.slice(0, 8).map((c) => ({
+          id: c.id,
+          name: c.name,
+          character: c.character,
+          photo: c.profile_path,
+        })),
       };
     }
     if (id) return data.adult ? send({}, 404) : send(clean(data));
@@ -95,7 +135,9 @@ Deno.serve(async (req) => {
       items: data.results
         .filter(
           (x) =>
-            ["movie", "tv"].includes(x.media_type) && !x.adult && x.poster_path,
+            (section === "films" || ["movie", "tv"].includes(x.media_type)) &&
+            !x.adult &&
+            x.poster_path,
         )
         .map(clean),
       more: page < Math.min(500, data.total_pages),
