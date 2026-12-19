@@ -1,4 +1,6 @@
 "use client";
+import { englishFilms } from "./english";
+
 import { useEffect, useRef, useState } from "react";
 import {
   House,
@@ -17,11 +19,11 @@ import {
   Flame,
   Clapperboard,
 } from "lucide-react";
-import { films, Film, types, art } from "./data";
-const sections = ["Главная", "Поиск", "Каталог", "Моё", "Профиль"];
+import { films as originals, Film, types as ruTypes, art } from "./data";
+const ruSections = ["Главная", "Поиск", "Каталог", "Моё", "Профиль"];
 const featured = [0, 20, 11, 3, 12];
 const popular = [1, 11, 5, 7, 15, 8, 13, 16, 19, 3, 4, 0];
-const lists = ["Хочу посмотреть", "Избранное", "Просмотрено"] as const;
+const ruLists = ["Хочу посмотреть", "Избранное", "Просмотрено"] as const;
 type Note = {
   want?: boolean;
   like?: boolean;
@@ -46,7 +48,7 @@ function Score({ film }: { film: Film }) {
 export default function App() {
   const [tab, go] = useState(0),
     [slide, setSlide] = useState(0),
-    [movie, open] = useState<Film | null>(null);
+    [selected, open] = useState<Film | null>(null);
   const [notes, setNotes] = useState<Record<string, Note>>({}),
     [warning, warn] = useState(false);
   const [kind, pick] = useState(0),
@@ -57,6 +59,60 @@ export default function App() {
     [sort, order] = useState(""),
     [list, show] = useState(0);
   const dialog = useRef<HTMLDialogElement>(null);
+  const [en, language] = useState(false);
+  const t = (ru: string, english: string) => (en ? english : ru);
+  const films: readonly Film[] = en ? englishFilms : originals;
+  const sections = en
+    ? ["Home", "Search", "Catalog", "Library", "Profile"]
+    : ruSections;
+  const lists = en ? ["Watchlist", "Favorites", "Watched"] : ruLists;
+  const types = en
+    ? ["All", "Movies", "TV shows", "Anime", "Animation", "K-dramas"]
+    : ruTypes;
+  const movie = films.find((f) => f[0] === selected?.[0]);
+  const [details, setDetails] = useState<{
+    key: string;
+    overview: string;
+  } | null>(null);
+  const detailKey = movie?.[0] + "-" + en;
+  useEffect(() => {
+    try {
+      language(localStorage.getItem("wcLang") === "en");
+    } catch {}
+  }, []);
+  useEffect(() => {
+    document.documentElement.lang = en ? "en" : "ru";
+  }, [en]);
+  useEffect(() => {
+    if (
+      !movie ||
+      location.protocol === "file:" ||
+      document.getElementById("root")
+    )
+      return;
+    const controller = new AbortController();
+    fetch("/api/title?id=" + movie[0] + "&lang=" + (en ? "en" : "ru"), {
+      signal: controller.signal,
+    })
+      .then((r) => (r.ok ? r.json() : null))
+      .then((data) => {
+        if (data?.overview)
+          setDetails({ key: detailKey, overview: data.overview });
+      })
+      .catch(() => {});
+    return () => controller.abort();
+  }, [detailKey, movie, en]);
+  function toggleLanguage() {
+    language(!en);
+    try {
+      localStorage.setItem("wcLang", en ? "ru" : "en");
+    } catch {
+      warn(true);
+    }
+    setGenre("");
+    setCountry("");
+    order("");
+  }
   const hero = films[featured[slide]];
   useEffect(() => {
     try {
@@ -95,7 +151,11 @@ export default function App() {
       <button
         className={"save " + (active ? "active" : "")}
         aria-pressed={!!active}
-        aria-label={(active ? "Убрать из списка " : "Хочу посмотреть ") + f[1]}
+        aria-label={
+          (active
+            ? t("Убрать из списка ", "Remove from watchlist ")
+            : t("Хочу посмотреть ", "Add to watchlist ")) + f[1]
+        }
         onClick={() => update(f, { want: !active })}
       >
         <Bookmark fill={active ? "currentColor" : "none"} />
@@ -128,7 +188,9 @@ export default function App() {
             {[-1, 1].map((d) => (
               <button
                 key={d}
-                aria-label={d < 0 ? "Назад" : "Вперёд"}
+                aria-label={
+                  d < 0 ? t("Назад", "Previous") : t("Вперёд", "Next")
+                }
                 onClick={(e) =>
                   e.currentTarget
                     .closest("section")
@@ -156,12 +218,14 @@ export default function App() {
         (!genre || genre === f[4]) &&
         (!country || country === f[9]) &&
         (!year || year === String(f[2])) &&
-        normalize(f[1] + f[8]).includes(normalize(q)),
+        normalize(
+          f[1] + f[8] + originals.find((o) => o[0] === f[0])?.[1],
+        ).includes(normalize(q)),
     )
     .sort((a, b) =>
-      sort === "По рейтингу"
+      sort === t("По рейтингу", "Top rated")
         ? b[5] - a[5]
-        : sort === "Сначала новые"
+        : sort === t("Сначала новые", "Newest first")
           ? b[2] - a[2]
           : 0,
     );
@@ -215,18 +279,33 @@ export default function App() {
             </button>
           ))}
         </nav>
-        <button
-          className="random"
-          onClick={() => open(films[Math.floor(Math.random() * films.length)])}
-        >
-          <Shuffle size={18} /> <span>Случайный фильм</span>
-        </button>
+        <div className="tools">
+          <button
+            className="language"
+            onClick={toggleLanguage}
+            aria-label={en ? "Switch to Russian" : "Переключить на английский"}
+          >
+            <span className={!en ? "chosen" : ""}>RU</span>
+            <span className={en ? "chosen" : ""}>EN</span>
+          </button>
+          <button
+            aria-label={t("Случайный фильм","Shuffle")}
+            className="random"
+            onClick={() =>
+              open(films[Math.floor(Math.random() * films.length)])
+            }
+          >
+            <Shuffle size={18} /> <span>{t("Случайный фильм", "Shuffle")}</span>
+          </button>
+        </div>
       </header>
       <main>
         {warning && (
           <p>
-            Хранилище браузера недоступно. Изменения могут пропасть при
-            перезагрузке.
+            {t(
+              "Хранилище браузера недоступно. Изменения могут пропасть при перезагрузке.",
+              "Browser storage unavailable. Changes may be lost on reload.",
+            )}
           </p>
         )}
         {tab === 0 ? (
@@ -235,7 +314,8 @@ export default function App() {
               <img key={slide} className="scene" src={art(hero, true)} alt="" />
               <div className="intro">
                 <div className="label">
-                  <Flame size={17} fill="currentColor" /> В ЦЕНТРЕ ВНИМАНИЯ
+                  <Flame size={17} fill="currentColor" />{" "}
+                  {t("В ЦЕНТРЕ ВНИМАНИЯ", "IN THE SPOTLIGHT")}
                 </div>
                 <h1>{hero[1]}</h1>
                 <div className="meta">
@@ -249,7 +329,7 @@ export default function App() {
                 <p>{hero[7]}</p>
                 <div className="actions">
                   <button className="primary" onClick={() => open(hero)}>
-                    Подробнее <ArrowRight size={19} />
+                    {t("Подробнее", "More info")} <ArrowRight size={19} />
                   </button>
                   {save(hero)}
                 </div>
@@ -266,13 +346,13 @@ export default function App() {
               </div>
               <div className="arrows">
                 <button
-                  aria-label="Предыдущий баннер"
+                  aria-label={t("Предыдущий баннер", "Previous slide")}
                   onClick={() => setSlide((slide + 4) % 5)}
                 >
                   <ChevronLeft />
                 </button>
                 <button
-                  aria-label="Следующий баннер"
+                  aria-label={t("Следующий баннер", "Next slide")}
                   onClick={() => setSlide((slide + 1) % 5)}
                 >
                   <ChevronRight />
@@ -280,7 +360,7 @@ export default function App() {
               </div>
             </div>
             {row(
-              "Сейчас в тренде",
+              t("Сейчас в тренде", "Trending now"),
               popular.map((i) => films[i]),
             )}
             <div className="chips">
@@ -291,11 +371,11 @@ export default function App() {
               ))}
             </div>
             {row(
-              "Выбор зрителей",
+              t("Выбор зрителей", "Audience favorites"),
               [...films].sort((a, b) => b[5] - a[5]).slice(0, 10),
             )}
             {row(
-              "Для всей семьи",
+              t("Для всей семьи", "Family picks"),
               [9, 18, 12, 4, 6, 15].map((i) => films[i]),
             )}
           </>
@@ -305,9 +385,14 @@ export default function App() {
             {tab === 4 ? (
               <>
                 <h2>
-                  <UserRound /> Гость
+                  <UserRound /> {t("Гость", "Guest")}
                 </h2>
-                <p>Демо-профиль · Данные доступны только в этом браузере.</p>
+                <p>
+                  {t(
+                    "Демо-профиль · Данные доступны только в этом браузере.",
+                    "Demo profile · Data is stored in this browser only.",
+                  )}
+                </p>
                 <div className="chips">
                   {lists.map((l, i) => (
                     <button
@@ -321,9 +406,14 @@ export default function App() {
                     </button>
                   ))}
                 </div>
-                <h2>Мои оценки и рецензии</h2>
+                <h2>{t("Мои оценки и рецензии", "My ratings and reviews")}</h2>
                 {marked.length === 0 && (
-                  <p>Открой карточку фильма, чтобы оставить первую оценку.</p>
+                  <p>
+                    {t(
+                      "Открой карточку фильма, чтобы оставить первую оценку.",
+                      "Open a title to give it your first rating.",
+                    )}
+                  </p>
                 )}
                 {marked.map((f) => (
                   <button className="review" key={f[0]} onClick={() => open(f)}>
@@ -352,12 +442,18 @@ export default function App() {
                       <Search />
                       <input
                         autoFocus={tab === 1}
-                        placeholder="Название на русском или английском"
+                        placeholder={t(
+                          "Название на русском или английском",
+                          "Title in English or Russian",
+                        )}
                         value={q}
                         onChange={(e) => query(e.target.value)}
                       />
                       {q && (
-                        <button aria-label="Очистить" onClick={() => query("")}>
+                        <button
+                          aria-label={t("Очистить", "Clear")}
+                          onClick={() => query("")}
+                        >
                           <X />
                         </button>
                       )}
@@ -375,19 +471,19 @@ export default function App() {
                     </div>
                     <div className="filters">
                       {filter(
-                        "Жанр",
+                        t("Жанр", "Genre"),
                         [...new Set(films.map((f) => f[4]))],
                         genre,
                         setGenre,
                       )}
                       {filter(
-                        "Страна",
+                        t("Страна", "Country"),
                         [...new Set(films.map((f) => f[9]))],
                         country,
                         setCountry,
                       )}
                       {filter(
-                        "Год",
+                        t("Год", "Year"),
                         [...new Set(films.map((f) => String(f[2])))]
                           .sort()
                           .reverse(),
@@ -395,12 +491,17 @@ export default function App() {
                         setYear,
                       )}
                       {filter(
-                        "Сортировка",
-                        ["По рейтингу", "Сначала новые"],
+                        t("Сортировка", "Sort by"),
+                        [
+                          t("По рейтингу", "Top rated"),
+                          t("Сначала новые", "Newest first"),
+                        ],
                         sort,
                         order,
                       )}
-                      <button onClick={() => navigate(tab)}>Сбросить</button>
+                      <button onClick={() => navigate(tab)}>
+                        {t("Сбросить", "Reset")}
+                      </button>
                     </div>
                   </>
                 )}
@@ -408,8 +509,14 @@ export default function App() {
                 {!results.length && (
                   <p>
                     {tab === 3
-                      ? "Список пока пуст. Загляни в каталог."
-                      : "Ничего не найдено. Попробуй убрать фильтры."}
+                      ? t(
+                          "Список пока пуст. Загляни в каталог.",
+                          "Your list is empty. Explore the catalog.",
+                        )
+                      : t(
+                          "Ничего не найдено. Попробуй убрать фильтры.",
+                          "No matches. Try clearing filters.",
+                        )}
                   </p>
                 )}
               </>
@@ -417,7 +524,7 @@ export default function App() {
           </>
         )}
         <footer>
-          <span>WCinema · Демокаталог</span>
+          <span>WCinema · {t("Демокаталог", "Demo catalog")}</span>
           <a href="https://t.me/WCinemaBot">@WCinemaBot</a>
         </footer>
       </main>
@@ -433,7 +540,7 @@ export default function App() {
             <img className="wide" src={art(movie, true)} alt="" />
             <button
               className="close"
-              aria-label="Закрыть"
+              aria-label={t("Закрыть", "Close")}
               onClick={() => open(null)}
             >
               <X />
@@ -444,9 +551,16 @@ export default function App() {
                 <Score film={movie} />
                 {movie[2]} · {movie[4]} · {movie[6]}
               </div>
-              <p>{movie[7]}</p>
+              <p>{details?.key === detailKey ? details.overview : movie[7]}</p>
+              {details?.key === detailKey && (
+                <small>
+                  This product uses the TMDB API but is not endorsed or
+                  certified by TMDB.
+                </small>
+              )}
               <small>
-                <Clapperboard size={16} /> Просмотр пока недоступен
+                <Clapperboard size={16} />{" "}
+                {t("Просмотр пока недоступен", "Playback is not available yet")}
               </small>
               <div className="chips">
                 {[Bookmark, Heart, Check].map((Icon, i) => (
@@ -462,7 +576,7 @@ export default function App() {
                   </button>
                 ))}
               </div>
-              <strong>Моя оценка</strong>
+              <strong>{t("Моя оценка", "My rating")}</strong>
               <div className="ratings">
                 {Array.from({ length: 10 }, (_, i) => (
                   <button
@@ -493,11 +607,18 @@ export default function App() {
                 <textarea
                   name="review"
                   maxLength={3000}
-                  placeholder="Моя рецензия"
+                  placeholder={t("Моя рецензия", "My review")}
                   defaultValue={note(movie).review}
                 />
-                <button className="primary">Сохранить в профиле</button>
-                <small>Сохранится только в этом браузере</small>
+                <button className="primary">
+                  {t("Сохранить в профиле", "Save to profile")}
+                </button>
+                <small>
+                  {t(
+                    "Сохранится только в этом браузере",
+                    "Saved in this browser only",
+                  )}
+                </small>
               </form>
             </div>
           </div>

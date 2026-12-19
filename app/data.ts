@@ -296,7 +296,18 @@ export const films = [
     "США",
   ],
 ] as const;
-export type Film = (typeof films)[number];
+export type Film = readonly [
+  string,
+  string,
+  number,
+  number,
+  string,
+  number,
+  string,
+  string,
+  string,
+  string,
+];
 export const art = (f: Film, wide = false) =>
   "https://images.metahub.space/" +
   (wide ? "background/medium" : "poster/small") +
