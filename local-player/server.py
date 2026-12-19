@@ -1,5 +1,6 @@
 """Local WCinema adapter for The Sopranos. No video bytes pass through this server."""
 import os
+import socket
 import time
 from urllib.parse import urlparse
 
@@ -27,6 +28,37 @@ class TimedRequests:
 rezka_api.requests = TimedRequests
 rezka_search.requests = TimedRequests
 
+_getaddrinfo = socket.getaddrinfo
+_dns_cache = {}
+
+
+def resolve_with_fallback(host, port, *args, **kwargs):
+    try:
+        return _getaddrinfo(host, port, *args, **kwargs)
+    except socket.gaierror:
+        if host not in {"rezka.ag", "hdrezka.ag"}:
+            raise
+        cached = _dns_cache.get(host)
+        if cached and time.monotonic() - cached[1] < 600:
+            ip = cached[0]
+        else:
+            response = requests.get(
+                "https://cloudflare-dns.com/dns-query",
+                params={"name": host, "type": "A"},
+                headers={"accept": "application/dns-json"},
+                timeout=5,
+            )
+            response.raise_for_status()
+            answers = response.json().get("Answer", [])
+            ip = next((item["data"] for item in answers if item.get("type") == 1), None)
+            if not ip:
+                raise
+            _dns_cache[host] = (ip, time.monotonic())
+        return _getaddrinfo(ip, port, *args, **kwargs)
+
+
+socket.getaddrinfo = resolve_with_fallback
+
 app = FastAPI(title="WCinema local player")
 app.add_middleware(
     CORSMiddleware,
@@ -43,9 +75,12 @@ def load_title():
     global _cached, _cached_at
     if _cached is not None and time.monotonic() - _cached_at < 300:
         return _cached
-    url = os.getenv("REZKA_SOPRANOS_URL", "").strip()
+    url = os.getenv(
+        "REZKA_SOPRANOS_URL",
+        "https://rezka.ag/series/crime/1888-klan-soprano-1999-latest.html",
+    ).strip()
     if not url:
-        origin = os.getenv("REZKA_ORIGIN", "https://hdrezka.ag/")
+        origin = os.getenv("REZKA_ORIGIN", "https://rezka.ag/")
         results = HdRezkaSearch(origin)("Клан Сопрано")
         match = next(
             (item for item in results if "сопрано" in item["title"].casefold()),
@@ -59,6 +94,21 @@ def load_title():
         raise HTTPException(502, "Источник не ответил")
     if "сопрано" not in rezka.name.casefold() and "sopranos" not in rezka.name.casefold():
         raise HTTPException(502, "Найден другой сериал")
+    # HdRezkaApi 11 expects data-translator_id on <li>; current pages put it on <a>.
+    try:
+        rezka.translators
+    except KeyError:
+        nodes = rezka.soup.select("#translators-list [data-translator_id]")
+        if not nodes:
+            raise HTTPException(502, "Список озвучек не найден")
+        rezka.__dict__["translators"] = {
+            int(node["data-translator_id"]): {
+                "name": node.get_text(" ", strip=True),
+                "premium": "b-prem_translator" in node.get("class", [])
+                or "b-prem_translator" in node.parent.get("class", []),
+            }
+            for node in nodes
+        }
     _cached, _cached_at = rezka, time.monotonic()
     return rezka
 
