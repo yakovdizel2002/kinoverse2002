@@ -286,8 +286,136 @@ export function playbackFor(id: string) {
   }));
 }
 
+type CatalogData = {
+  kind: "movie" | "series";
+  seasons: { number: number; episodes: number[] }[];
+  translations: { id: string; name: string }[];
+};
+
+const playerApi =
+  typeof window !== "undefined" &&
+  ["localhost", "127.0.0.1"].includes(window.location.hostname)
+    ? "http://127.0.0.1:8000"
+    : "/player-api";
+
+export function CatalogPlayer({ film, en }: { film: Film; en: boolean }) {
+  const [data, setData] = useState<CatalogData | null>(null);
+  const [active, setActive] = useState(false);
+  const [season, setSeason] = useState(0);
+  const [episode, setEpisode] = useState(0);
+  const [translation, setTranslation] = useState("");
+  const [stream, setStream] = useState("");
+  const [error, setError] = useState("");
+  const [busy, setBusy] = useState(false);
+  const serialHint = film[0].startsWith("t") || /сериал|tv show/i.test(film[6]);
+  const params = new URLSearchParams({
+    title: film[1],
+    original: film[8] || "",
+    year: String(film[2] || 0),
+    serial: String(data?.kind === "series" || (!data && serialHint)),
+  });
+  const episodes = data?.seasons.find((item) => item.number === season)?.episodes || [];
+
+  async function play(info: CatalogData, nextSeason: number, nextEpisode: number, nextTranslation: string) {
+    setBusy(true);
+    setError("");
+    setStream("");
+    try {
+      const query = new URLSearchParams(params);
+      query.set("serial", String(info.kind === "series"));
+      query.set("season", String(nextSeason));
+      query.set("episode", String(nextEpisode));
+      query.set("translation", nextTranslation);
+      const response = await fetch(playerApi + "/api/stream?" + query);
+      if (!response.ok) throw Error();
+      const result: { streams: { quality: string; url: string }[] } = await response.json();
+      const videos = result.streams.filter((item) => /\.mp4(?:[?#]|$)/i.test(item.url));
+      if (!videos.length) throw Error();
+      setStream(videos[videos.length - 1].url);
+    } catch {
+      setError(en ? "Video unavailable" : "Видео недоступно");
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function activatePlayer() {
+    setActive(true);
+    setBusy(true);
+    setError("");
+    try {
+      let response = await fetch(playerApi + "/api/title?" + params);
+      if (response.status === 404) {
+        const retry = new URLSearchParams(params);
+        retry.set("serial", String(!serialHint));
+        response = await fetch(playerApi + "/api/title?" + retry);
+      }
+      if (!response.ok) throw Error();
+      const info: CatalogData = await response.json();
+      setData(info);
+      setSeason(info.seasons[0]?.number || 0);
+      setEpisode(info.seasons[0]?.episodes[0] || 0);
+      setTranslation(info.translations[0]?.id || "");
+      if (info.kind === "movie") await play(info, 0, 0, info.translations[0]?.id || "");
+    } catch {
+      setError(en ? "Source unavailable for this title" : "Источник для этой карточки не найден");
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  return (
+    <div className="player catalogPlayer">
+      {!active ? (
+        <button className="primary" onClick={activatePlayer}>
+          <Play size={17} /> {en ? "Watch" : "Смотреть"}
+        </button>
+      ) : (
+        <>
+          {data && (
+            <div className="catalogControls">
+              {data.kind === "series" && (
+                <>
+                  <label>{en ? "Season" : "Сезон"}
+                    <select value={season} onChange={(event) => {
+                      const next = Number(event.target.value);
+                      setSeason(next);
+                      setEpisode(data.seasons.find((item) => item.number === next)?.episodes[0] || 0);
+                      setStream("");
+                    }}>
+                      {data.seasons.map((item) => <option key={item.number} value={item.number}>{item.number}</option>)}
+                    </select>
+                  </label>
+                  <label>{en ? "Episode" : "Серия"}
+                    <select value={episode} onChange={(event) => { setEpisode(Number(event.target.value)); setStream(""); }}>
+                      {episodes.map((number) => <option key={number} value={number}>{number}</option>)}
+                    </select>
+                  </label>
+                </>
+              )}
+              {data.translations.length > 1 && (
+                <label>{en ? "Audio" : "Озвучка"}
+                  <select value={translation} onChange={(event) => { setTranslation(event.target.value); setStream(""); }}>
+                    {data.translations.map((item) => <option key={item.id} value={item.id}>{item.name}</option>)}
+                  </select>
+                </label>
+              )}
+              <button className="primary" disabled={busy || (data.kind === "series" && !episode)} onClick={() => play(data, season, episode, translation)}>
+                <Play size={17} /> {busy ? "…" : en ? "Play" : "Запустить"}
+              </button>
+            </div>
+          )}
+          {busy && <small>{en ? "Loading…" : "Загрузка…"}</small>}
+          {stream && <video key={stream} controls autoPlay playsInline src={stream} onError={() => setError(en ? "The source blocked playback" : "Источник не дал воспроизвести видео")} />}
+          {error && <p role="alert">{error} <button onClick={activatePlayer}>{en ? "Retry" : "Повторить"}</button></p>}
+        </>
+      )}
+    </div>
+  );
+}
+
 export function canWatch(film: Film) {
-  return Boolean(sources[film[0]] || playbackFor(film[0]));
+  return true;
 }
 
 export function RutubePlayer({
@@ -373,7 +501,9 @@ export function CardPlayback({
     <RutubePlayer id={film[0]} chapters={chapters} title={film[1]} en={en} />
   ) : sources[film[0]] ? (
     <Player film={film} en={en} profile={profile} />
-  ) : null;
+  ) : (
+    <CatalogPlayer film={film} en={en} />
+  );
 }
 
 export function Player({
@@ -485,3 +615,4 @@ export function Player({
     </div>
   );
 }
+
