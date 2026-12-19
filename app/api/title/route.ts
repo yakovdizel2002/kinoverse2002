@@ -1,14 +1,19 @@
+import { remote } from "../transport";
+import { extra } from "../../cast";
 import { films } from "../../data";
 export async function GET(req: Request) {
   const params = new URL(req.url).searchParams;
   const id = params.get("id");
   const lang = params.get("lang");
-  if (!films.some((f) => f[0] === id) || !["ru", "en"].includes(lang || ""))
+  if (
+    ![...films, ...extra[0]].some((f) => f[0] === id) ||
+    !["ru", "en"].includes(lang || "")
+  )
     return Response.json({}, { status: 400 });
   const token = process.env.TMDB_READ_TOKEN;
   if (!token) return Response.json({});
   try {
-    const result = await fetch(
+    const result = await remote(
       "https://api.themoviedb.org/3/find/tt" +
         id +
         "?external_source=imdb_id&language=" +

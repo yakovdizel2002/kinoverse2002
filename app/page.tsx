@@ -20,6 +20,10 @@ import {
   Clapperboard,
 } from "lucide-react";
 import { films as originals, Film, types as ruTypes, art } from "./data";
+import { extra } from "./cast";
+import { useAccount, Cast, Feed, Author, Publish } from "./community";
+const catalog = [...originals, ...extra[0]],
+  translated = [...englishFilms, ...extra[1]];
 const ruSections = ["Главная", "Поиск", "Каталог", "Моё", "Профиль"];
 const featured = [0, 20, 11, 3, 12];
 const popular = [1, 11, 5, 7, 15, 8, 13, 16, 19, 3, 4, 0];
@@ -30,6 +34,7 @@ type Note = {
   seen?: boolean;
   rating?: number;
   review?: string;
+  time?: number;
 };
 const fields = ["want", "like", "seen"] as const;
 const normalize = (s: string) =>
@@ -46,6 +51,7 @@ function Score({ film }: { film: Film }) {
   );
 }
 export default function App() {
+  const [revision, refresh] = useState(0);
   const [tab, go] = useState(0),
     [slide, setSlide] = useState(0),
     [selected, open] = useState<Film | null>(null);
@@ -61,7 +67,7 @@ export default function App() {
   const dialog = useRef<HTMLDialogElement>(null);
   const [en, language] = useState(false);
   const t = (ru: string, english: string) => (en ? english : ru);
-  const films: readonly Film[] = en ? englishFilms : originals;
+  const films: readonly Film[] = en ? translated : catalog;
   const sections = en
     ? ["Home", "Search", "Catalog", "Library", "Profile"]
     : ruSections;
@@ -113,23 +119,30 @@ export default function App() {
     setCountry("");
     order("");
   }
+  const { account, failed } = useAccount();
+  const key = account ? "wc1-" + account.id : "wc1";
+  const common = { t, en, films, open };
   const hero = films[featured[slide]];
   useEffect(() => {
     try {
-      setNotes(JSON.parse(localStorage.getItem("wc1") || "{}"));
+      setNotes(JSON.parse(localStorage.getItem(key) || "{}"));
     } catch {
       warn(true);
     }
-  }, []);
+  }, [key]);
   useEffect(() => {
+    if (movie && dialog.current) dialog.current.scrollTop = 0;
     if (movie) dialog.current?.showModal();
     else dialog.current?.close();
   }, [movie]);
   function update(f: Film, patch: Note) {
-    const fresh = { ...notes, [f[0]]: { ...notes[f[0]], ...patch } };
+    const fresh = {
+      ...notes,
+      [f[0]]: { ...notes[f[0]], ...patch, time: Date.now() },
+    };
     setNotes(fresh);
     try {
-      localStorage.setItem("wc1", JSON.stringify(fresh));
+      localStorage.setItem(key, JSON.stringify(fresh));
     } catch {
       warn(true);
     }
@@ -219,7 +232,7 @@ export default function App() {
         (!country || country === f[9]) &&
         (!year || year === String(f[2])) &&
         normalize(
-          f[1] + f[8] + originals.find((o) => o[0] === f[0])?.[1],
+          f[1] + f[8] + catalog.find((o) => o[0] === f[0])?.[1],
         ).includes(normalize(q)),
     )
     .sort((a, b) =>
@@ -248,7 +261,9 @@ export default function App() {
       </select>
     );
   }
-  const marked = films.filter((f) => note(f).rating || note(f).review);
+  const marked = films
+    .filter((f) => note(f).rating || note(f).review)
+    .sort((a, b) => (note(b).time || 0) - (note(a).time || 0));
   return (
     <>
       <header>
@@ -289,7 +304,7 @@ export default function App() {
             <span className={en ? "chosen" : ""}>EN</span>
           </button>
           <button
-            aria-label={t("Случайный фильм","Shuffle")}
+            aria-label={t("Случайный фильм", "Shuffle")}
             className="random"
             onClick={() =>
               open(films[Math.floor(Math.random() * films.length)])
@@ -384,15 +399,20 @@ export default function App() {
             <h1>{sections[tab]}</h1>
             {tab === 4 ? (
               <>
-                <h2>
-                  <UserRound /> {t("Гость", "Guest")}
-                </h2>
-                <p>
-                  {t(
-                    "Демо-профиль · Данные доступны только в этом браузере.",
-                    "Demo profile · Data is stored in this browser only.",
-                  )}
-                </p>
+                <Author person={account || { name: t("Гость", "Guest") }} />
+                {!account && (
+                  <p>
+                    {failed
+                      ? t(
+                          "Не удалось подтвердить вход. Запусти мини-приложение заново.",
+                          "Sign-in failed. Reopen the Mini App.",
+                        )
+                      : t(
+                          "Личные отзывы хранятся в браузере. Для общей ленты нужен вход через Telegram.",
+                          "Private reviews stay in this browser. Sign in through Telegram to access the community feed.",
+                        )}
+                  </p>
+                )}
                 <div className="chips">
                   {lists.map((l, i) => (
                     <button
@@ -406,21 +426,45 @@ export default function App() {
                     </button>
                   ))}
                 </div>
-                <h2>{t("Мои оценки и рецензии", "My ratings and reviews")}</h2>
-                {marked.length === 0 && (
-                  <p>
-                    {t(
-                      "Открой карточку фильма, чтобы оставить первую оценку.",
-                      "Open a title to give it your first rating.",
-                    )}
-                  </p>
-                )}
-                {marked.map((f) => (
-                  <button className="review" key={f[0]} onClick={() => open(f)}>
-                    {f[1]} {note(f).rating ? "★ " + note(f).rating + "/10" : ""}
-                    <small>{note(f).review}</small>
-                  </button>
-                ))}
+                <Feed
+                  key={key + ":" + revision}
+                  {...common}
+                  account={account}
+                  local={
+                    <>
+                      {marked.length === 0 && (
+                        <p>
+                          {t(
+                            "Открой карточку фильма, чтобы оставить первую оценку.",
+                            "Open a title to give it your first rating.",
+                          )}
+                        </p>
+                      )}
+                      {marked.map((f) => (
+                        <div className="review" key={f[0]}>
+                          <Author
+                            person={account || { name: t("Гость", "Guest") }}
+                          />
+                          <small>
+                            {note(f).time
+                              ? new Date(note(f).time!).toLocaleString(
+                                  en ? "en-US" : "ru-RU",
+                                )
+                              : ""}
+                          </small>
+                          <button className="filmLink" onClick={() => open(f)}>
+                            <img src={art(f)} alt="" />
+                            {f[1]}{" "}
+                            {note(f).rating
+                              ? "★ " + note(f).rating + "/10"
+                              : ""}
+                          </button>
+                          <p>{note(f).review}</p>
+                        </div>
+                      ))}
+                    </>
+                  }
+                />{" "}
               </>
             ) : (
               <>
@@ -576,6 +620,7 @@ export default function App() {
                   </button>
                 ))}
               </div>
+              <Cast {...common} film={movie} />
               <strong>{t("Моя оценка", "My rating")}</strong>
               <div className="ratings">
                 {Array.from({ length: 10 }, (_, i) => (
@@ -619,6 +664,18 @@ export default function App() {
                     "Saved in this browser only",
                   )}
                 </small>
+                {account && (
+                  <Publish
+                    film={movie}
+                    t={t}
+                    rating={note(movie).rating}
+                    done={() => {
+                      refresh((x) => x + 1);
+                      open(null);
+                      navigate(4);
+                    }}
+                  />
+                )}
               </form>
             </div>
           </div>
