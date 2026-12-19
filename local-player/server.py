@@ -1,5 +1,6 @@
 """Local WCinema adapter for The Sopranos. No video bytes pass through this server."""
 import os
+import re
 import socket
 import time
 import unicodedata
@@ -242,14 +243,59 @@ def title_stream(
             item = rezka.getStream(str(season), str(episode), translation=translation or None)
         else:
             item = rezka.getStream(translation=translation or None)
-        return stream_payload(item)
+        return stream_payload(item, serial)
     except HTTPException:
         raise
     except Exception as exc:
         raise HTTPException(502, "Не удалось получить ссылку") from exc
 
 
-def stream_payload(item):
+def video_duration(url):
+    def read(start, count):
+        response = requests.get(
+            url,
+            headers={"Range": f"bytes={start}-{start + count - 1}"},
+            timeout=8,
+        )
+        if response.status_code != 206:
+            raise ValueError("Video source does not support byte ranges")
+        match = re.fullmatch(r"bytes \d+-\d+/(\d+)", response.headers.get("Content-Range", ""))
+        if not match:
+            raise ValueError("Video size is unavailable")
+        return response.content, int(match.group(1))
+
+    first, total = read(0, 64)
+    offset = 0
+    for _ in range(16):
+        header = first[offset:offset + 16] if offset + 16 <= len(first) else read(offset, 16)[0]
+        size = int.from_bytes(header[:4], "big")
+        kind = header[4:8]
+        if size == 1:
+            size = int.from_bytes(header[8:16], "big")
+        elif size == 0:
+            size = total - offset
+        if size < 8 or offset + size > total:
+            raise ValueError("Invalid MP4 box")
+        if kind == b"moov":
+            block, _ = read(offset, min(size, 4096))
+            position = block.find(b"mvhd") - 4
+            if position < 0:
+                raise ValueError("MP4 duration is unavailable")
+            version = block[position + 8]
+            if version == 0:
+                scale = int.from_bytes(block[position + 20:position + 24], "big")
+                duration = int.from_bytes(block[position + 24:position + 28], "big")
+            else:
+                scale = int.from_bytes(block[position + 28:position + 32], "big")
+                duration = int.from_bytes(block[position + 32:position + 40], "big")
+            if not scale:
+                raise ValueError("Invalid MP4 timescale")
+            return duration / scale
+        offset += size
+    raise ValueError("MP4 metadata was not found")
+
+
+def stream_payload(item, serial=False):
     videos = getattr(item, "videos", {}) or {}
     choices = []
     for quality, urls in videos.items():
@@ -261,7 +307,15 @@ def stream_payload(item):
                 choices.append({"quality": quality, "url": url})
     if not choices:
         raise HTTPException(404, "Прямой поток недоступен")
-    return {"streams": choices}
+    minimum = 15 * 60 if serial else 20 * 60
+    for choice in reversed(choices):
+        try:
+            seconds = video_duration(choice["url"])
+            if seconds >= minimum:
+                return {"streams": [choice], "duration": round(seconds)}
+        except (requests.RequestException, ValueError):
+            continue
+    raise HTTPException(404, "Полное видео не найдено")
 
 
 @app.get("/health")
@@ -294,18 +348,7 @@ def stream(
         if translation and translation not in {t["id"] for t in info["translations"]}:
             raise HTTPException(400, "Неизвестная озвучка")
         item = rezka.getStream(str(season), str(episode), translation=translation or None)
-        videos = getattr(item, "videos", {}) or {}
-        choices = []
-        for quality, urls in videos.items():
-            if "ultra" in quality.casefold():
-                continue
-            for url in urls:
-                parsed = urlparse(url)
-                if parsed.scheme == "https" and parsed.netloc:
-                    choices.append({"quality": quality, "url": url})
-        if not choices:
-            raise HTTPException(404, "Прямой поток недоступен")
-        return {"streams": choices}
+        return stream_payload(item, True)
     except HTTPException:
         raise
     except Exception as exc:
