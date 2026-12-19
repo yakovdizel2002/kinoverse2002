@@ -47,15 +47,26 @@ import {
   Person,
   collection,
   normalize,
-  Player,
-  sources,
+  CardPlayback,
+  canWatch,
   CommunityScore,
   useScores,
 } from "./library";
+import titles from "./ruTitles.json";
+import { asFilm } from "./tmdb";
+import { playbackFor } from "./library";
 const ruLibrary = collection(false),
   enLibrary = collection(true);
-const ruFilms = [...catalog, ...ruLibrary],
-  enFilms = [...translated, ...enLibrary];
+const ruFilms = [
+    ...catalog,
+    ...ruLibrary,
+    ...titles.map((x) => asFilm(x.ru, false)),
+  ],
+  enFilms = [
+    ...translated,
+    ...enLibrary,
+    ...titles.map((x) => asFilm(x.en, true)),
+  ];
 const index = new Map(
   ruFilms.map((f, i) => [
     f[0],
@@ -92,6 +103,7 @@ export default function App() {
   const scores = useScores(revision);
   const [person, pickPerson] = useState<Person | null>(null);
   const [mode, section] = useState(0);
+  const [playable, setPlayable] = useState(false);
   const [limit, more] = useState(36);
   const base = en ? enFilms : ruFilms;
 
@@ -211,6 +223,7 @@ export default function App() {
     setGenre("");
     setCountry("");
     setYear("");
+    setPlayable(false);
     order("");
     window.scrollTo(0, 0);
   }
@@ -283,6 +296,7 @@ export default function App() {
   const results = visible
     .filter(
       (f) =>
+        (tab === 3 || !playable || playbackFor(f[0])) &&
         (tab !== 3 || note(f)[fields[list]]) &&
         (!kind || f[3] === kind) &&
         (!genre || genre === f[4]) &&
@@ -593,6 +607,15 @@ export default function App() {
                             </button>
                           ))}
                         </div>
+                        <div className="chips">
+                          <button
+                            aria-pressed={playable}
+                            className={playable ? "on" : ""}
+                            onClick={() => setPlayable(!playable)}
+                          >
+                            {t("С плеером на русском", "Russian playback")}
+                          </button>
+                        </div>
                         <div className="filters">
                           {filter(
                             t("Жанр", "Genre"),
@@ -727,21 +750,19 @@ export default function App() {
                   {movie[2] || "—"} · {movie[4]} · {movie[6]}
                 </div>
                 <CommunityScore film={movie} en={en} scores={scores} />
-                {sources[movie[0]] ? (
-                  <Player
-                    key={key + movie[0]}
-                    profile={key}
-                    film={movie}
-                    en={en}
-                  />
-                ) : null}
+                <CardPlayback
+                  key={key + movie[0]}
+                  profile={key}
+                  film={movie}
+                  en={en}
+                />
                 <p>
                   {details?.key === detailKey
                     ? details.overview ||
                       t("Описание отсутствует", "No synopsis available")
                     : movie[7] || t("Загружаем описание…", "Loading synopsis…")}
                 </p>
-                {!sources[movie[0]] && (
+                {!canWatch(movie) && (
                   <small>
                     <Clapperboard size={16} />{" "}
                     {t(

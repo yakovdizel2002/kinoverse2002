@@ -778,6 +778,14 @@ form small {
   background: black;
   border-radius: 14px;
 }
+.player .providerFrame {
+  display: block;
+  width: 100%;
+  aspect-ratio: 16 / 9;
+  border: 0;
+  background: black;
+  border-radius: 14px;
+}
 .player .primary {
   width: 100%;
 }
