@@ -1,0 +1,508 @@
+"use client";
+import { useEffect, useRef, useState } from "react";
+import {
+  House,
+  Search,
+  LayoutGrid,
+  Bookmark,
+  UserRound,
+  Star,
+  ChevronLeft,
+  ChevronRight,
+  Shuffle,
+  X,
+  Check,
+  Heart,
+  ArrowRight,
+  Flame,
+  Clapperboard,
+} from "lucide-react";
+import { films, Film, types, art } from "./data";
+const sections = ["Главная", "Поиск", "Каталог", "Моё", "Профиль"];
+const featured = [0, 20, 11, 3, 12];
+const popular = [1, 11, 5, 7, 15, 8, 13, 16, 19, 3, 4, 0];
+const lists = ["Хочу посмотреть", "Избранное", "Просмотрено"] as const;
+type Note = {
+  want?: boolean;
+  like?: boolean;
+  seen?: boolean;
+  rating?: number;
+  review?: string;
+};
+const fields = ["want", "like", "seen"] as const;
+const normalize = (s: string) =>
+  s
+    .toLowerCase()
+    .replaceAll("ё", "е")
+    .replace(/[^а-яa-z0-9]/g, "");
+function Score({ film }: { film: Film }) {
+  return (
+    <span className="score">
+      <Star size={15} fill="currentColor" />
+      {film[5].toFixed(1)}
+    </span>
+  );
+}
+export default function App() {
+  const [tab, go] = useState(0),
+    [slide, setSlide] = useState(0),
+    [movie, open] = useState<Film | null>(null);
+  const [notes, setNotes] = useState<Record<string, Note>>({}),
+    [warning, warn] = useState(false);
+  const [kind, pick] = useState(0),
+    [q, query] = useState(""),
+    [genre, setGenre] = useState(""),
+    [country, setCountry] = useState(""),
+    [year, setYear] = useState(""),
+    [sort, order] = useState(""),
+    [list, show] = useState(0);
+  const dialog = useRef<HTMLDialogElement>(null);
+  const hero = films[featured[slide]];
+  useEffect(() => {
+    try {
+      setNotes(JSON.parse(localStorage.getItem("wc1") || "{}"));
+    } catch {
+      warn(true);
+    }
+  }, []);
+  useEffect(() => {
+    if (movie) dialog.current?.showModal();
+    else dialog.current?.close();
+  }, [movie]);
+  function update(f: Film, patch: Note) {
+    const fresh = { ...notes, [f[0]]: { ...notes[f[0]], ...patch } };
+    setNotes(fresh);
+    try {
+      localStorage.setItem("wc1", JSON.stringify(fresh));
+    } catch {
+      warn(true);
+    }
+  }
+  function navigate(i: number, k = 0) {
+    go(i);
+    pick(k);
+    query("");
+    setGenre("");
+    setCountry("");
+    setYear("");
+    order("");
+    window.scrollTo(0, 0);
+  }
+  const note = (f: Film) => notes[f[0]] || {};
+  function save(f: Film) {
+    const active = note(f).want;
+    return (
+      <button
+        className={"save " + (active ? "active" : "")}
+        aria-pressed={!!active}
+        aria-label={(active ? "Убрать из списка " : "Хочу посмотреть ") + f[1]}
+        onClick={() => update(f, { want: !active })}
+      >
+        <Bookmark fill={active ? "currentColor" : "none"} />
+      </button>
+    );
+  }
+  function card(f: Film) {
+    return (
+      <article key={f[0]}>
+        <button className="card" onClick={() => open(f)}>
+          <div className="poster">
+            <img loading="lazy" src={art(f)} alt="" />
+            <Score film={f} />
+          </div>
+          <strong>{f[1]}</strong>
+          <small>
+            {f[2]} · {f[4]}
+          </small>
+        </button>
+        {save(f)}
+      </article>
+    );
+  }
+  function row(title: string, items: Film[]) {
+    return (
+      <section>
+        <div className="heading">
+          <h2>{title}</h2>
+          <div className="arrows">
+            {[-1, 1].map((d) => (
+              <button
+                key={d}
+                aria-label={d < 0 ? "Назад" : "Вперёд"}
+                onClick={(e) =>
+                  e.currentTarget
+                    .closest("section")
+                    ?.querySelector(".rail")
+                    ?.scrollBy({
+                      left: d * innerWidth * 0.7,
+                      behavior: "smooth",
+                    })
+                }
+              >
+                {d < 0 ? <ChevronLeft /> : <ChevronRight />}
+              </button>
+            ))}
+          </div>
+        </div>
+        <div className="rail">{items.map(card)}</div>
+      </section>
+    );
+  }
+  const results = films
+    .filter(
+      (f) =>
+        (tab !== 3 || note(f)[fields[list]]) &&
+        (!kind || f[3] === kind) &&
+        (!genre || genre === f[4]) &&
+        (!country || country === f[9]) &&
+        (!year || year === String(f[2])) &&
+        normalize(f[1] + f[8]).includes(normalize(q)),
+    )
+    .sort((a, b) =>
+      sort === "По рейтингу"
+        ? b[5] - a[5]
+        : sort === "Сначала новые"
+          ? b[2] - a[2]
+          : 0,
+    );
+  function filter(
+    label: string,
+    options: string[],
+    value: string,
+    change: (v: string) => void,
+  ) {
+    return (
+      <select
+        aria-label={label}
+        value={value}
+        onChange={(e) => change(e.target.value)}
+      >
+        <option value="">{label}</option>
+        {options.map((s) => (
+          <option key={s}>{s}</option>
+        ))}
+      </select>
+    );
+  }
+  const marked = films.filter((f) => note(f).rating || note(f).review);
+  return (
+    <>
+      <header>
+        <button
+          className="logo"
+          onClick={() => navigate(0)}
+          aria-label="WCinema"
+        >
+          <svg width="45" height="36" viewBox="0 0 46 36" fill="none">
+            <path
+              d="M4 5L14 30L23 10L32 30L42 5"
+              stroke="#a580ff"
+              strokeWidth="7"
+              strokeLinejoin="round"
+            />
+          </svg>
+          Cinema
+        </button>
+        <nav>
+          {[House, Search, LayoutGrid, Bookmark, UserRound].map((Icon, i) => (
+            <button
+              key={i}
+              className={tab === i ? "current" : ""}
+              onClick={() => navigate(i)}
+            >
+              <Icon size={19} />
+              {sections[i]}
+            </button>
+          ))}
+        </nav>
+        <button
+          className="random"
+          onClick={() => open(films[Math.floor(Math.random() * films.length)])}
+        >
+          <Shuffle size={18} /> <span>Случайный фильм</span>
+        </button>
+      </header>
+      <main>
+        {warning && (
+          <p>
+            Хранилище браузера недоступно. Изменения могут пропасть при
+            перезагрузке.
+          </p>
+        )}
+        {tab === 0 ? (
+          <>
+            <div className="hero">
+              <img key={slide} className="scene" src={art(hero, true)} alt="" />
+              <div className="intro">
+                <div className="label">
+                  <Flame size={17} fill="currentColor" /> В ЦЕНТРЕ ВНИМАНИЯ
+                </div>
+                <h1>{hero[1]}</h1>
+                <div className="meta">
+                  <Score film={hero} />
+                  {hero[2]}
+                  <i />
+                  {hero[4]}
+                  <i />
+                  {hero[6]}
+                </div>
+                <p>{hero[7]}</p>
+                <div className="actions">
+                  <button className="primary" onClick={() => open(hero)}>
+                    Подробнее <ArrowRight size={19} />
+                  </button>
+                  {save(hero)}
+                </div>
+              </div>
+              <div className="dots">
+                {featured.map((id, i) => (
+                  <button
+                    key={id}
+                    aria-label={films[id][1]}
+                    className={i === slide ? "dot selected" : "dot"}
+                    onClick={() => setSlide(i)}
+                  />
+                ))}
+              </div>
+              <div className="arrows">
+                <button
+                  aria-label="Предыдущий баннер"
+                  onClick={() => setSlide((slide + 4) % 5)}
+                >
+                  <ChevronLeft />
+                </button>
+                <button
+                  aria-label="Следующий баннер"
+                  onClick={() => setSlide((slide + 1) % 5)}
+                >
+                  <ChevronRight />
+                </button>
+              </div>
+            </div>
+            {row(
+              "Сейчас в тренде",
+              popular.map((i) => films[i]),
+            )}
+            <div className="chips">
+              {types.slice(1).map((t, i) => (
+                <button key={t} onClick={() => navigate(2, i + 1)}>
+                  {t} <ChevronRight size={17} />
+                </button>
+              ))}
+            </div>
+            {row(
+              "Выбор зрителей",
+              [...films].sort((a, b) => b[5] - a[5]).slice(0, 10),
+            )}
+            {row(
+              "Для всей семьи",
+              [9, 18, 12, 4, 6, 15].map((i) => films[i]),
+            )}
+          </>
+        ) : (
+          <>
+            <h1>{sections[tab]}</h1>
+            {tab === 4 ? (
+              <>
+                <h2>
+                  <UserRound /> Гость
+                </h2>
+                <p>Демо-профиль · Данные доступны только в этом браузере.</p>
+                <div className="chips">
+                  {lists.map((l, i) => (
+                    <button
+                      key={l}
+                      onClick={() => {
+                        show(i);
+                        navigate(3);
+                      }}
+                    >
+                      {l} · {films.filter((f) => note(f)[fields[i]]).length}
+                    </button>
+                  ))}
+                </div>
+                <h2>Мои оценки и рецензии</h2>
+                {marked.length === 0 && (
+                  <p>Открой карточку фильма, чтобы оставить первую оценку.</p>
+                )}
+                {marked.map((f) => (
+                  <button className="review" key={f[0]} onClick={() => open(f)}>
+                    {f[1]} {note(f).rating ? "★ " + note(f).rating + "/10" : ""}
+                    <small>{note(f).review}</small>
+                  </button>
+                ))}
+              </>
+            ) : (
+              <>
+                {tab === 3 ? (
+                  <div className="chips">
+                    {lists.map((l, i) => (
+                      <button
+                        className={list === i ? "on" : ""}
+                        key={l}
+                        onClick={() => show(i)}
+                      >
+                        {l}
+                      </button>
+                    ))}
+                  </div>
+                ) : (
+                  <>
+                    <label>
+                      <Search />
+                      <input
+                        autoFocus={tab === 1}
+                        placeholder="Название на русском или английском"
+                        value={q}
+                        onChange={(e) => query(e.target.value)}
+                      />
+                      {q && (
+                        <button aria-label="Очистить" onClick={() => query("")}>
+                          <X />
+                        </button>
+                      )}
+                    </label>
+                    <div className="chips">
+                      {types.map((t, i) => (
+                        <button
+                          className={kind === i ? "on" : ""}
+                          key={t}
+                          onClick={() => pick(i)}
+                        >
+                          {t}
+                        </button>
+                      ))}
+                    </div>
+                    <div className="filters">
+                      {filter(
+                        "Жанр",
+                        [...new Set(films.map((f) => f[4]))],
+                        genre,
+                        setGenre,
+                      )}
+                      {filter(
+                        "Страна",
+                        [...new Set(films.map((f) => f[9]))],
+                        country,
+                        setCountry,
+                      )}
+                      {filter(
+                        "Год",
+                        [...new Set(films.map((f) => String(f[2])))]
+                          .sort()
+                          .reverse(),
+                        year,
+                        setYear,
+                      )}
+                      {filter(
+                        "Сортировка",
+                        ["По рейтингу", "Сначала новые"],
+                        sort,
+                        order,
+                      )}
+                      <button onClick={() => navigate(tab)}>Сбросить</button>
+                    </div>
+                  </>
+                )}
+                <div className="grid">{results.map(card)}</div>
+                {!results.length && (
+                  <p>
+                    {tab === 3
+                      ? "Список пока пуст. Загляни в каталог."
+                      : "Ничего не найдено. Попробуй убрать фильтры."}
+                  </p>
+                )}
+              </>
+            )}
+          </>
+        )}
+        <footer>
+          <span>WCinema · Демокаталог</span>
+          <a href="https://t.me/WCinemaBot">@WCinemaBot</a>
+        </footer>
+      </main>
+      <dialog
+        ref={dialog}
+        onCancel={() => open(null)}
+        onClick={(e) => {
+          if (e.target === dialog.current) open(null);
+        }}
+      >
+        {movie && (
+          <div key={movie[0]}>
+            <img className="wide" src={art(movie, true)} alt="" />
+            <button
+              className="close"
+              aria-label="Закрыть"
+              onClick={() => open(null)}
+            >
+              <X />
+            </button>
+            <div className="body">
+              <h2>{movie[1]}</h2>
+              <div className="meta">
+                <Score film={movie} />
+                {movie[2]} · {movie[4]} · {movie[6]}
+              </div>
+              <p>{movie[7]}</p>
+              <small>
+                <Clapperboard size={16} /> Просмотр пока недоступен
+              </small>
+              <div className="chips">
+                {[Bookmark, Heart, Check].map((Icon, i) => (
+                  <button
+                    key={i}
+                    className={note(movie)[fields[i]] ? "on" : ""}
+                    onClick={() =>
+                      update(movie, { [fields[i]]: !note(movie)[fields[i]] })
+                    }
+                  >
+                    <Icon size={16} />
+                    {lists[i]}
+                  </button>
+                ))}
+              </div>
+              <strong>Моя оценка</strong>
+              <div className="ratings">
+                {Array.from({ length: 10 }, (_, i) => (
+                  <button
+                    key={i}
+                    className={note(movie).rating === i + 1 ? "on" : ""}
+                    onClick={() =>
+                      update(movie, {
+                        rating: note(movie).rating === i + 1 ? 0 : i + 1,
+                      })
+                    }
+                  >
+                    {i + 1}
+                  </button>
+                ))}
+              </div>
+              <form
+                onSubmit={(e) => {
+                  e.preventDefault();
+                  update(movie, {
+                    review: String(
+                      new FormData(e.currentTarget).get("review"),
+                    ).trim(),
+                  });
+                  open(null);
+                  navigate(4);
+                }}
+              >
+                <textarea
+                  name="review"
+                  maxLength={3000}
+                  placeholder="Моя рецензия"
+                  defaultValue={note(movie).review}
+                />
+                <button className="primary">Сохранить в профиле</button>
+                <small>Сохранится только в этом браузере</small>
+              </form>
+            </div>
+          </div>
+        )}
+      </dialog>
+    </>
+  );
+}

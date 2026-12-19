@@ -1,0 +1,4 @@
+import {build} from 'esbuild'
+import {readFileSync,writeFileSync} from 'node:fs'
+const result=await build({stdin:{contents:"import {createRoot} from 'react-dom/client';import App from './app/page';createRoot(document.getElementById('root')).render(<App/>);",resolveDir:process.cwd(),loader:'tsx'},bundle:true,jsx:'automatic',minify:true,write:false})
+writeFileSync('WCinema.html','<!doctype html><html lang="ru"><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover"><title>WCinema · @WCinemaBot</title><style>@import url("https://fonts.googleapis.com/css2?family=Manrope:wght@600;800&display=swap");'+readFileSync('app/style.css','utf8')+'</style><div id="root"></div><script>'+result.outputFiles[0].text.replaceAll('</script','<\\/script')+'</script></html>')
