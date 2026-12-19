@@ -1,0 +1,117 @@
+"""Local WCinema adapter for The Sopranos. No video bytes pass through this server."""
+import os
+import time
+from urllib.parse import urlparse
+
+from fastapi import FastAPI, HTTPException, Query
+from fastapi.middleware.cors import CORSMiddleware
+from HdRezkaApi import HdRezkaApi
+from HdRezkaApi.search import HdRezkaSearch
+
+app = FastAPI(title="WCinema local player")
+app.add_middleware(
+    CORSMiddleware,
+    allow_origins=["http://localhost:3000", "http://127.0.0.1:3000"],
+    allow_methods=["GET"],
+    allow_headers=["*"],
+)
+
+_cached = None
+_cached_at = 0
+
+
+def load_title():
+    global _cached, _cached_at
+    if _cached is not None and time.monotonic() - _cached_at < 300:
+        return _cached
+    url = os.getenv("REZKA_SOPRANOS_URL", "").strip()
+    if not url:
+        origin = os.getenv("REZKA_ORIGIN", "https://hdrezka.ag/")
+        results = HdRezkaSearch(origin)("Клан Сопрано")
+        match = next(
+            (item for item in results if "сопрано" in item["title"].casefold()),
+            None,
+        )
+        if not match:
+            raise HTTPException(503, "Сериал не найден. Укажите REZKA_SOPRANOS_URL.")
+        url = match["url"]
+    rezka = HdRezkaApi(url)
+    if not rezka.ok:
+        raise HTTPException(502, "Источник не ответил")
+    if "сопрано" not in rezka.name.casefold() and "sopranos" not in rezka.name.casefold():
+        raise HTTPException(502, "Найден другой сериал")
+    _cached, _cached_at = rezka, time.monotonic()
+    return rezka
+
+
+def catalog(rezka):
+    seasons = {}
+    translations = {}
+    for translator_id, info in rezka.seriesInfo.items():
+        name = str(info.get("translator_name") or translator_id)
+        translations[str(translator_id)] = name
+        for season, episodes in info.get("episodes", {}).items():
+            season_number = int(season)
+            if season_number < 1:
+                continue
+            for episode in episodes:
+                episode_number = int(episode)
+                if episode_number > 0:
+                    seasons.setdefault(season_number, set()).add(episode_number)
+    return {
+        "title": rezka.name,
+        "seasons": [
+            {"number": season, "episodes": sorted(episodes)}
+            for season, episodes in sorted(seasons.items())
+        ],
+        "translations": [
+            {"id": translator_id, "name": name}
+            for translator_id, name in translations.items()
+        ],
+    }
+
+
+@app.get("/health")
+def health():
+    return {"ok": True}
+
+
+@app.get("/api/sopranos")
+def sopranos():
+    try:
+        return catalog(load_title())
+    except HTTPException:
+        raise
+    except Exception as exc:
+        raise HTTPException(502, "Не удалось получить список серий") from exc
+
+
+@app.get("/api/sopranos/stream")
+def stream(
+    season: int = Query(ge=1, le=50),
+    episode: int = Query(ge=1, le=100),
+    translation: str = Query(default="", max_length=30),
+):
+    try:
+        rezka = load_title()
+        info = catalog(rezka)
+        selected = next((s for s in info["seasons"] if s["number"] == season), None)
+        if not selected or episode not in selected["episodes"]:
+            raise HTTPException(404, "Серия не найдена")
+        if translation and translation not in {t["id"] for t in info["translations"]}:
+            raise HTTPException(400, "Неизвестная озвучка")
+        item = rezka.getStream(str(season), str(episode), translation=translation or None)
+        videos = getattr(item, "videos", {}) or {}
+        choices = []
+        for quality, urls in videos.items():
+            for url in urls:
+                parsed = urlparse(url)
+                if parsed.scheme == "https" and parsed.netloc:
+                    choices.append({"quality": quality, "url": url})
+        if not choices:
+            raise HTTPException(404, "Прямой поток недоступен")
+        return {"streams": choices}
+    except HTTPException:
+        raise
+    except Exception as exc:
+        raise HTTPException(502, "Не удалось получить ссылку на серию") from exc
