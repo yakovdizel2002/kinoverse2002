@@ -286,8 +286,105 @@ export function playbackFor(id: string) {
   }));
 }
 
+export function isSopranos(film: Film) {
+  return film[0] === "t1398" || /(?:сопрано|sopranos)/i.test(film[1] + " " + film[8]);
+}
+
+type SopranosCatalog = {
+  seasons: { number: number; episodes: number[] }[];
+  translations: { id: string; name: string }[];
+};
+
+export function SopranosPlayer({ en }: { en: boolean }) {
+  const [catalog, setCatalog] = useState<SopranosCatalog | null>(null);
+  const [season, setSeason] = useState(0);
+  const [episode, setEpisode] = useState(0);
+  const [translation, setTranslation] = useState("");
+  const [stream, setStream] = useState("");
+  const [error, setError] = useState("");
+  const [busy, setBusy] = useState(false);
+  useEffect(() => {
+    const controller = new AbortController();
+    fetch("http://127.0.0.1:8000/api/sopranos", { signal: controller.signal })
+      .then(async (response) => {
+        if (!response.ok) throw Error();
+        return response.json();
+      })
+      .then((data: SopranosCatalog) => {
+        if (!controller.signal.aborted) {
+          setCatalog(data);
+          setSeason(data.seasons[0]?.number || 0);
+          setEpisode(data.seasons[0]?.episodes[0] || 0);
+          setTranslation(data.translations[0]?.id || "");
+        }
+      })
+      .catch(() => {
+        if (!controller.signal.aborted)
+          setError(en ? "Local player is unavailable" : "Локальный плеер недоступен");
+      });
+    return () => controller.abort();
+  }, [en]);
+  const episodes = catalog?.seasons.find((item) => item.number === season)?.episodes || [];
+  async function watch() {
+    setBusy(true);
+    setError("");
+    setStream("");
+    try {
+      const params = new URLSearchParams({
+        season: String(season),
+        episode: String(episode),
+        translation,
+      });
+      const response = await fetch("http://127.0.0.1:8000/api/sopranos/stream?" + params);
+      if (!response.ok) throw Error();
+      const data: { streams: { quality: string; url: string }[] } = await response.json();
+      const mp4 = data.streams.filter((item) => /\.mp4(?:[?#]|$)/i.test(item.url));
+      if (!mp4.length) throw Error();
+      setStream(mp4[mp4.length - 1].url);
+    } catch {
+      setError(en ? "A browser-compatible stream is unavailable" : "Поток для браузера недоступен");
+    } finally {
+      setBusy(false);
+    }
+  }
+  return (
+    <div className="player sopranosPlayer">
+      <strong>{en ? "Watch The Sopranos" : "Смотреть «Клан Сопрано»"}</strong>
+      {catalog && catalog.seasons.length > 0 && (
+        <div className="sopranosControls">
+          <label>{en ? "Season" : "Сезон"}
+            <select value={season} onChange={(event) => {
+              const next = Number(event.target.value);
+              setSeason(next);
+              setEpisode(catalog.seasons.find((item) => item.number === next)?.episodes[0] || 0);
+              setStream("");
+            }}>
+              {catalog.seasons.map((item) => <option key={item.number} value={item.number}>{item.number}</option>)}
+            </select>
+          </label>
+          <label>{en ? "Episode" : "Серия"}
+            <select value={episode} onChange={(event) => { setEpisode(Number(event.target.value)); setStream(""); }}>
+              {episodes.map((number) => <option key={number} value={number}>{number}</option>)}
+            </select>
+          </label>
+          <label>{en ? "Audio" : "Озвучка"}
+            <select value={translation} onChange={(event) => { setTranslation(event.target.value); setStream(""); }}>
+              {catalog.translations.map((item) => <option key={item.id} value={item.id}>{item.name}</option>)}
+            </select>
+          </label>
+          <button className="primary" disabled={busy || !episode} onClick={watch}>
+            <Play size={17} /> {busy ? "…" : en ? "Watch" : "Смотреть"}
+          </button>
+        </div>
+      )}
+      {stream && <video key={stream} controls playsInline src={stream} onError={() => setError(en ? "The source blocked playback" : "Источник не дал воспроизвести видео")} />}
+      {error && <p role="alert">{error}</p>}
+    </div>
+  );
+}
+
 export function canWatch(film: Film) {
-  return Boolean(sources[film[0]] || playbackFor(film[0]));
+  return Boolean(isSopranos(film) || sources[film[0]] || playbackFor(film[0]));
 }
 
 export function RutubePlayer({
@@ -369,7 +466,9 @@ export function CardPlayback({
   profile: string;
 }) {
   const chapters = playbackFor(film[0]);
-  return chapters ? (
+  return isSopranos(film) ? (
+    <SopranosPlayer en={en} />
+  ) : chapters ? (
     <RutubePlayer id={film[0]} chapters={chapters} title={film[1]} en={en} />
   ) : sources[film[0]] ? (
     <Player film={film} en={en} profile={profile} />
