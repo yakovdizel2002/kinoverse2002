@@ -7,6 +7,25 @@ from fastapi import FastAPI, HTTPException, Query
 from fastapi.middleware.cors import CORSMiddleware
 from HdRezkaApi import HdRezkaApi
 from HdRezkaApi.search import HdRezkaSearch
+import requests
+import HdRezkaApi.api as rezka_api
+import HdRezkaApi.search as rezka_search
+
+
+class TimedRequests:
+    @staticmethod
+    def get(*args, **kwargs):
+        kwargs.setdefault("timeout", 12)
+        return requests.get(*args, **kwargs)
+
+    @staticmethod
+    def post(*args, **kwargs):
+        kwargs.setdefault("timeout", 12)
+        return requests.post(*args, **kwargs)
+
+
+rezka_api.requests = TimedRequests
+rezka_search.requests = TimedRequests
 
 app = FastAPI(title="WCinema local player")
 app.add_middleware(
@@ -115,3 +134,5 @@ def stream(
         raise
     except Exception as exc:
         raise HTTPException(502, "Не удалось получить ссылку на серию") from exc
+
+
