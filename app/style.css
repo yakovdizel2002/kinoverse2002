@@ -744,46 +744,6 @@ form small {
   font-size: 11px;
   margin: 0 0 18px;
 }
-.watchRow {
-  margin: 30px 0;
-}
-.screenings {
-  display: grid;
-  grid-template-columns: repeat(3, minmax(0, 1fr));
-  gap: 16px;
-}
-.screenings button {
-  position: relative;
-  overflow: hidden;
-  border-radius: 17px;
-  aspect-ratio: 2;
-  align-items: end;
-  justify-content: start;
-  text-align: left;
-  padding: 18px;
-  background: #221a32;
-}
-.screenings button img,
-.screenings button:after {
-  position: absolute;
-  inset: 0;
-  height: 100%;
-  width: 100%;
-  object-fit: cover;
-  transition: transform 0.35s;
-}
-.screenings button:hover img {
-  transform: scale(1.05);
-}
-.screenings button:after {
-  content: "";
-  background: linear-gradient(transparent 20%, #0d0911ee);
-}
-.screenings button div,
-.screenings button span {
-  z-index: 1;
-}
-.screenings button span,
 .communityScore b {
   background: #8955ef;
   border-radius: 50%;
@@ -792,20 +752,6 @@ form small {
   display: grid;
   place-items: center;
   flex: none;
-  color: white;
-}
-.screenings small {
-  color: #e2dce9;
-  margin-top: 3px;
-}
-.badge {
-  position: absolute;
-  bottom: 9px;
-  left: 8px;
-  font-size: 12px;
-  padding: 5px 9px;
-  border-radius: 8px;
-  background: #713ad9;
   color: white;
 }
 .communityScore {
@@ -876,25 +822,10 @@ form small {
   flex-wrap: wrap;
 }
 @media (max-width: 750px) {
-  .screenings {
-    display: flex;
-    gap: 12px;
-    overflow-x: auto;
-    scrollbar-width: none;
-    scroll-snap-type: x mandatory;
-  }
-  .screenings button {
-    flex: 0 0 78%;
-    padding: 14px;
-    scroll-snap-align: start;
-  }
   .peopleGrid {
     grid-template-columns: repeat(3, minmax(0, 1fr));
   }
   .peopleGrid button {
     font-size: 12px;
-  }
-  .watchRow {
-    margin: 22px 0;
   }
 }

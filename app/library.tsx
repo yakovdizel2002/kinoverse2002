@@ -350,8 +350,8 @@ export function Player({
               ":" +
               String(time % 60).padStart(2, "0")
             : en
-              ? "Watch for free"
-              : "Смотреть бесплатно"}
+              ? "Watch"
+              : "Смотреть"}
         </button>
       )}
       {error && (

@@ -94,7 +94,7 @@ export default function App() {
   const [mode, section] = useState(0);
   const [limit, more] = useState(36);
   const base = en ? enFilms : ruFilms;
-  const library = en ? enLibrary : ruLibrary;
+
   const byId = new Map(base.map((f) => [f[0], f]));
   const saved = Object.values(notes).flatMap((n) => (n.film ? [n.film] : []));
   const canonical = (f: Film) => byId.get(aliases[f[0]] || f[0]) || f;
@@ -109,9 +109,7 @@ export default function App() {
   const visible =
     tab === 3
       ? films
-      : mode === 2
-        ? library.slice(0, 3)
-        : [...new Map([...trends, ...base].map((f) => [f[0], f])).values()];
+      : [...new Map([...trends, ...base].map((f) => [f[0], f])).values()];
   const remoteIds = new Set(trends.map((f) => f[0]));
   function open(f: Film | null) {
     pickPerson(null);
@@ -241,9 +239,6 @@ export default function App() {
           <div className="poster">
             <img loading="lazy" src={art(f)} alt="" />
             <Score film={f} />
-            {sources[f[0]] && (
-              <span className="badge">▶ {t("Смотреть", "Watch")}</span>
-            )}
           </div>
           <strong>{f[1]}</strong>
           <small>
@@ -436,25 +431,6 @@ export default function App() {
                 </button>
               </div>
             </div>
-            <div className="watchRow">
-              <div className="heading">
-                <h2>{t("Смотреть бесплатно", "Watch for free")}</h2>
-              </div>
-              <div className="screenings">
-                {library.slice(0, 3).map((f, i) => (
-                  <button key={f[0]} onClick={() => open(f)}>
-                    <img alt="" src={art(f, true)} />
-                    <span>▶</span>
-                    <div>
-                      <b>{f[1]}</b>
-                      <small>
-                        {f[2]} · {["9:56", "14:48", "10:54"][i]}
-                      </small>
-                    </div>
-                  </button>
-                ))}
-              </div>
-            </div>
             {row(
               t("Сейчас в тренде", "Trending now"),
               trends.length ? trends : popular.map((i) => films[i]),
@@ -554,7 +530,6 @@ export default function App() {
                     {[
                       t("Каталог", "Catalog") + " · " + base.length,
                       t("Актёры", "Actors") + " · " + actors.length,
-                      t("Смотреть бесплатно", "Watch for free") + " · 3",
                     ].map((l, i) => (
                       <button
                         className={mode === i ? "on" : ""}
@@ -585,7 +560,7 @@ export default function App() {
                           </button>
                         ))}
                       </div>
-                    ) : mode === 2 ? null : (
+                    ) : (
                       <>
                         <label>
                           <Search />
@@ -667,21 +642,19 @@ export default function App() {
                       </button>
                     ) : (
                       <>
-                        {mode !== 2 &&
-                          tab !== 3 &&
-                          (remote.error || remote.more) && (
-                            <button
-                              disabled={remote.pending}
-                              className="primary loadmore"
-                              onClick={remote.next}
-                            >
-                              {remote.pending
-                                ? "…"
-                                : remote.error
-                                  ? t("Повторить запрос к TMDB", "Retry TMDB")
-                                  : t("Показать ещё", "Load more")}
-                            </button>
-                          )}
+                        {tab !== 3 && (remote.error || remote.more) && (
+                          <button
+                            disabled={remote.pending}
+                            className="primary loadmore"
+                            onClick={remote.next}
+                          >
+                            {remote.pending
+                              ? "…"
+                              : remote.error
+                                ? t("Повторить запрос к TMDB", "Retry TMDB")
+                                : t("Показать ещё", "Load more")}
+                          </button>
+                        )}
                       </>
                     )}{" "}
                     {!results.length && !remote.pending && (
