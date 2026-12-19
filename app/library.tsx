@@ -306,6 +306,7 @@ export function CatalogPlayer({ film, en }: { film: Film; en: boolean }) {
   const [translation, setTranslation] = useState("");
   const [stream, setStream] = useState("");
   const [error, setError] = useState("");
+  const [unavailable, setUnavailable] = useState(false);
   const [busy, setBusy] = useState(false);
   const serialHint = film[0].startsWith("t") || /сериал|tv show/i.test(film[6]);
   const params = new URLSearchParams({
@@ -319,6 +320,7 @@ export function CatalogPlayer({ film, en }: { film: Film; en: boolean }) {
   async function play(info: CatalogData, nextSeason: number, nextEpisode: number, nextTranslation: string) {
     setBusy(true);
     setError("");
+    setUnavailable(false);
     setStream("");
     try {
       const query = new URLSearchParams(params);
@@ -327,10 +329,17 @@ export function CatalogPlayer({ film, en }: { film: Film; en: boolean }) {
       query.set("episode", String(nextEpisode));
       query.set("translation", nextTranslation);
       const response = await fetch(playerApi + "/api/stream?" + query);
+      if (response.status === 404) {
+        setUnavailable(true);
+        return;
+      }
       if (!response.ok) throw Error();
       const result: { streams: { quality: string; url: string }[] } = await response.json();
       const videos = result.streams.filter((item) => /\.mp4(?:[?#]|$)/i.test(item.url));
-      if (!videos.length) throw Error();
+      if (!videos.length) {
+        setUnavailable(true);
+        return;
+      }
       setStream(videos[videos.length - 1].url);
     } catch {
       setError(en ? "Video unavailable" : "Видео недоступно");
@@ -343,12 +352,17 @@ export function CatalogPlayer({ film, en }: { film: Film; en: boolean }) {
     setActive(true);
     setBusy(true);
     setError("");
+    setUnavailable(false);
     try {
       let response = await fetch(playerApi + "/api/title?" + params);
       if (response.status === 404) {
         const retry = new URLSearchParams(params);
         retry.set("serial", String(!serialHint));
         response = await fetch(playerApi + "/api/title?" + retry);
+      }
+      if (response.status === 404) {
+        setUnavailable(true);
+        return;
       }
       if (!response.ok) throw Error();
       const info: CatalogData = await response.json();
@@ -406,6 +420,7 @@ export function CatalogPlayer({ film, en }: { film: Film; en: boolean }) {
             </div>
           )}
           {busy && <small>{en ? "Loading…" : "Загрузка…"}</small>}
+          {unavailable && <p role="status">{en ? "Playback in development" : "Просмотр в разработке"}</p>}
           {stream && <video key={stream} controls autoPlay playsInline src={stream} onError={() => setError(en ? "The source blocked playback" : "Источник не дал воспроизвести видео")} />}
           {error && <p role="alert">{error} <button onClick={activatePlayer}>{en ? "Retry" : "Повторить"}</button></p>}
         </>

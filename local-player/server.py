@@ -11,6 +11,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from HdRezkaApi import HdRezkaApi
 from HdRezkaApi.search import HdRezkaSearch
 from HdRezkaApi.types import Movie, TVSeries
+from HdRezkaApi.errors import FetchFailed
 import requests
 import HdRezkaApi.api as rezka_api
 import HdRezkaApi.search as rezka_search
@@ -244,6 +245,8 @@ def title_stream(
         else:
             item = rezka.getStream(translation=translation or None)
         return stream_payload(item, serial)
+    except FetchFailed as exc:
+        raise HTTPException(404, "Полное видео не найдено") from exc
     except HTTPException:
         raise
     except Exception as exc:
@@ -353,5 +356,4 @@ def stream(
         raise
     except Exception as exc:
         raise HTTPException(502, "Не удалось получить ссылку на серию") from exc
-
 
