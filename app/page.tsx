@@ -1,4 +1,5 @@
 "use client";
+import { lookup, useCatalog } from "./tmdb";
 import { englishFilms } from "./english";
 
 import { useEffect, useRef, useState } from "react";
@@ -35,6 +36,7 @@ type Note = {
   rating?: number;
   review?: string;
   time?: number;
+  film?: Film;
 };
 const fields = ["want", "like", "seen"] as const;
 const normalize = (s: string) =>
@@ -46,7 +48,7 @@ function Score({ film }: { film: Film }) {
   return (
     <span className="score">
       <Star size={15} fill="currentColor" />
-      {film[5].toFixed(1)}
+      {film[5] ? film[5].toFixed(1) : "—"}
     </span>
   );
 }
@@ -67,7 +69,36 @@ export default function App() {
   const dialog = useRef<HTMLDialogElement>(null);
   const [en, language] = useState(false);
   const t = (ru: string, english: string) => (en ? english : ru);
-  const films: readonly Film[] = en ? translated : catalog;
+  const remote = useCatalog(en, tab === 1 || tab === 2 ? q.trim() : "");
+  const base = en ? translated : catalog;
+  const local = Object.values(notes).flatMap((n) => (n.film ? [n.film] : []));
+  const films = [
+    ...new Map(
+      [...base, ...local, ...remote.items].map((f) => [f[0], f]),
+    ).values(),
+  ];
+  const trends = Array.from(
+    new Map(
+      remote.items
+        .filter(
+          (f) =>
+            !base.some(
+              (b) =>
+                b[2] === f[2] &&
+                [b[1], b[8]].some((title) =>
+                  [f[1], f[8]].some(
+                    (x) =>
+                      x &&
+                      normalize(title) &&
+                      normalize(title) === normalize(x),
+                  ),
+                ),
+            ),
+        )
+        .map((f) => [f[0], f]),
+    ).values(),
+  );
+  const visible = tab === 3 ? films : [...trends, ...base];
   const sections = en
     ? ["Home", "Search", "Catalog", "Library", "Profile"]
     : ruSections;
@@ -75,10 +106,11 @@ export default function App() {
   const types = en
     ? ["All", "Movies", "TV shows", "Anime", "Animation", "K-dramas"]
     : ruTypes;
-  const movie = films.find((f) => f[0] === selected?.[0]);
+  const movie = films.find((f) => f[0] === selected?.[0]) || selected;
   const [details, setDetails] = useState<{
     key: string;
     overview: string;
+    cast?: { name: string; character: string; photo: string }[];
   } | null>(null);
   const detailKey = movie?.[0] + "-" + en;
   useEffect(() => {
@@ -90,24 +122,20 @@ export default function App() {
     document.documentElement.lang = en ? "en" : "ru";
   }, [en]);
   useEffect(() => {
-    if (
-      !movie ||
-      location.protocol === "file:" ||
-      document.getElementById("root")
-    )
-      return;
+    if (!movie) return;
     const controller = new AbortController();
-    fetch("/api/title?id=" + movie[0] + "&lang=" + (en ? "en" : "ru"), {
-      signal: controller.signal,
-    })
-      .then((r) => (r.ok ? r.json() : null))
+    lookup(movie[0], en, controller.signal)
       .then((data) => {
-        if (data?.overview)
-          setDetails({ key: detailKey, overview: data.overview });
+        if (!controller.signal.aborted)
+          setDetails({
+            key: detailKey,
+            overview: data.overview || movie[7],
+            cast: data.cast,
+          });
       })
       .catch(() => {});
     return () => controller.abort();
-  }, [detailKey, movie, en]);
+  }, [detailKey, en]);
   function toggleLanguage() {
     language(!en);
     try {
@@ -136,9 +164,15 @@ export default function App() {
     else dialog.current?.close();
   }, [movie]);
   function update(f: Film, patch: Note) {
+    if (!account && ("rating" in patch || "review" in patch)) return;
     const fresh = {
       ...notes,
-      [f[0]]: { ...notes[f[0]], ...patch, time: Date.now() },
+      [f[0]]: {
+        ...notes[f[0]],
+        ...patch,
+        film: f[10] ? f : undefined,
+        time: Date.now(),
+      },
     };
     setNotes(fresh);
     try {
@@ -185,7 +219,7 @@ export default function App() {
           </div>
           <strong>{f[1]}</strong>
           <small>
-            {f[2]} · {f[4]}
+            {f[2] || "—"} · {f[4]}
           </small>
         </button>
         {save(f)}
@@ -223,7 +257,7 @@ export default function App() {
       </section>
     );
   }
-  const results = films
+  const results = visible
     .filter(
       (f) =>
         (tab !== 3 || note(f)[fields[list]]) &&
@@ -231,9 +265,10 @@ export default function App() {
         (!genre || genre === f[4]) &&
         (!country || country === f[9]) &&
         (!year || year === String(f[2])) &&
-        normalize(
-          f[1] + f[8] + catalog.find((o) => o[0] === f[0])?.[1],
-        ).includes(normalize(q)),
+        (Boolean(f[10]) ||
+          normalize(
+            f[1] + f[8] + catalog.find((o) => o[0] === f[0])?.[1],
+          ).includes(normalize(q))),
     )
     .sort((a, b) =>
       sort === t("По рейтингу", "Top rated")
@@ -376,7 +411,7 @@ export default function App() {
             </div>
             {row(
               t("Сейчас в тренде", "Trending now"),
-              popular.map((i) => films[i]),
+              trends.length ? trends : popular.map((i) => films[i]),
             )}
             <div className="chips">
               {types.slice(1).map((t, i) => (
@@ -408,8 +443,8 @@ export default function App() {
                           "Sign-in failed. Reopen the Mini App.",
                         )
                       : t(
-                          "Личные отзывы хранятся в браузере. Для общей ленты нужен вход через Telegram.",
-                          "Private reviews stay in this browser. Sign in through Telegram to access the community feed.",
+                          "Читай ленту без входа. Для оценок и публикаций открой WCinema в Telegram.",
+                          "Read the feed as a guest. Open WCinema in Telegram to rate and post.",
                         )}
                   </p>
                 )}
@@ -550,7 +585,20 @@ export default function App() {
                   </>
                 )}
                 <div className="grid">{results.map(card)}</div>
-                {!results.length && (
+                {tab !== 3 && (remote.error || remote.more) && (
+                  <button
+                    disabled={remote.pending}
+                    className="primary loadmore"
+                    onClick={remote.next}
+                  >
+                    {remote.pending
+                      ? "…"
+                      : remote.error
+                        ? t("Повторить запрос к TMDB", "Retry TMDB")
+                        : t("Показать ещё", "Load more")}
+                  </button>
+                )}
+                {!results.length && !remote.pending && (
                   <p>
                     {tab === 3
                       ? t(
@@ -568,9 +616,22 @@ export default function App() {
           </>
         )}
         <footer>
-          <span>WCinema · {t("Демокаталог", "Demo catalog")}</span>
+          <span>
+            WCinema ·{" "}
+            <a href="https://www.themoviedb.org/">
+              <img
+                width="40"
+                alt="TMDB"
+                src="https://www.themoviedb.org/assets/v4/logos/v2/blue_square_2-d537fb228cf3ded904ef09b136fe3fec72548ebc1fea3fbbd1ad9e36364db38b.svg"
+              />
+            </a>
+          </span>
           <a href="https://t.me/WCinemaBot">@WCinemaBot</a>
         </footer>
+        <small className="attribution">
+          This product uses the TMDB API but is not endorsed or certified by
+          TMDB.
+        </small>
       </main>
       <dialog
         ref={dialog}
@@ -593,7 +654,7 @@ export default function App() {
               <h2>{movie[1]}</h2>
               <div className="meta">
                 <Score film={movie} />
-                {movie[2]} · {movie[4]} · {movie[6]}
+                {movie[2] || "—"} · {movie[4]} · {movie[6]}
               </div>
               <p>{details?.key === detailKey ? details.overview : movie[7]}</p>
               {details?.key === detailKey && (
@@ -620,63 +681,103 @@ export default function App() {
                   </button>
                 ))}
               </div>
-              <Cast {...common} film={movie} />
-              <strong>{t("Моя оценка", "My rating")}</strong>
-              <div className="ratings">
-                {Array.from({ length: 10 }, (_, i) => (
-                  <button
-                    key={i}
-                    className={note(movie).rating === i + 1 ? "on" : ""}
-                    onClick={() =>
-                      update(movie, {
-                        rating: note(movie).rating === i + 1 ? 0 : i + 1,
-                      })
-                    }
+              {!movie[10] ? (
+                <Cast {...common} film={movie} />
+              ) : details?.key === detailKey && details.cast?.length ? (
+                <div className="cast">
+                  <strong>{t("В ролях", "Cast")}</strong>
+                  <div className="faces">
+                    {details.cast.map((c, i) => (
+                      <div className="performer" key={i}>
+                        {c.photo && (
+                          <img
+                            className="portrait"
+                            src={"https://image.tmdb.org/t/p/w185" + c.photo}
+                            alt=""
+                          />
+                        )}
+                        {c.name}
+                        <small>{c.character}</small>
+                      </div>
+                    ))}
+                  </div>
+                </div>
+              ) : null}
+              {!account ? (
+                <div className="join">
+                  <p>
+                    {t(
+                      "Оценки и рецензии доступны после входа через Telegram.",
+                      "Sign in through Telegram to rate and review.",
+                    )}
+                  </p>
+                  <a
+                    className="primary"
+                    href="https://t.me/WCinemaBot?startapp"
                   >
-                    {i + 1}
-                  </button>
-                ))}
-              </div>
-              <form
-                onSubmit={(e) => {
-                  e.preventDefault();
-                  update(movie, {
-                    review: String(
-                      new FormData(e.currentTarget).get("review"),
-                    ).trim(),
-                  });
-                  open(null);
-                  navigate(4);
-                }}
-              >
-                <textarea
-                  name="review"
-                  maxLength={3000}
-                  placeholder={t("Моя рецензия", "My review")}
-                  defaultValue={note(movie).review}
-                />
-                <button className="primary">
-                  {t("Сохранить в профиле", "Save to profile")}
-                </button>
-                <small>
-                  {t(
-                    "Сохранится только в этом браузере",
-                    "Saved in this browser only",
-                  )}
-                </small>
-                {account && (
-                  <Publish
-                    film={movie}
-                    t={t}
-                    rating={note(movie).rating}
-                    done={() => {
-                      refresh((x) => x + 1);
+                    {t("Открыть в Telegram", "Open in Telegram")}
+                  </a>
+                </div>
+              ) : (
+                <>
+                  <strong>{t("Моя оценка", "My rating")}</strong>
+                  <div className="ratings">
+                    {Array.from({ length: 10 }, (_, i) => (
+                      <button
+                        key={i}
+                        className={note(movie).rating === i + 1 ? "on" : ""}
+                        onClick={() =>
+                          update(movie, {
+                            rating: note(movie).rating === i + 1 ? 0 : i + 1,
+                          })
+                        }
+                      >
+                        {i + 1}
+                      </button>
+                    ))}
+                  </div>
+                  <form
+                    onSubmit={(e) => {
+                      e.preventDefault();
+                      update(movie, {
+                        review: String(
+                          new FormData(e.currentTarget).get("review"),
+                        ).trim(),
+                      });
                       open(null);
                       navigate(4);
                     }}
-                  />
-                )}
-              </form>
+                  >
+                    <textarea
+                      name="review"
+                      maxLength={3000}
+                      placeholder={t("Моя рецензия", "My review")}
+                      defaultValue={note(movie).review}
+                    />
+                    <button className="primary">
+                      {t("Сохранить в профиле", "Save to profile")}
+                    </button>
+                    <small>
+                      {t(
+                        "Сохранится только в этом браузере",
+                        "Saved in this browser only",
+                      )}
+                    </small>
+                    {account && (
+                      <Publish
+                        film={movie}
+                        t={t}
+                        rating={note(movie).rating}
+                        done={() => {
+                          refresh((x) => x + 1);
+                          open(null);
+                          navigate(4);
+                        }}
+                      />
+                    )}
+                  </form>
+                </>
+              )}
             </div>
           </div>
         )}

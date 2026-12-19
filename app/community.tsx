@@ -1,3 +1,4 @@
+import { lookup, asFilm } from "./tmdb";
 import { roles, knownFor } from "./cast";
 import { useEffect, useState } from "react";
 import { Film, art } from "./data";
@@ -205,8 +206,8 @@ export function Publish({
       </button>
       <small>
         {t(
-          "Участники увидят имя, доступные фото и ник, оценку и текст. Новый отзыв заменит предыдущий об этом фильме.",
-          "Members can see your name, available photo and username, rating and text. This replaces your previous post for this title.",
+          "Все посетители увидят имя, доступные фото и ник, оценку и текст. Новый отзыв заменит предыдущий об этом фильме.",
+          "All visitors can see your name, available photo and username, rating and text. This replaces your previous post for this title.",
         )}
       </small>
       {error && <p role="alert">{error}</p>}
@@ -221,11 +222,31 @@ export function Feed({
   account,
   local,
 }: { account: Account | null; local: React.ReactNode } & Props) {
-  const [mode, choose] = useState(account ? 0 : 2),
+  const [mode, choose] = useState(0),
     [posts, save] = useState<Post[]>([]),
     [more, next] = useState(false),
     [busy, set] = useState(false),
     [failed, error] = useState(false);
+  const [titles, cache] = useState<Record<string, Film>>({});
+  useEffect(() => {
+    const missing = Array.from(new Set(posts.map((p) => p.film))).filter(
+      (id) => /^[mt]/.test(id) && !films.some((f) => f[0] === id),
+    );
+    const ctl = new AbortController();
+    Promise.all(
+      missing.map(async (id) => {
+        try {
+          return asFilm(await lookup(id, en, ctl.signal), en);
+        } catch {
+          return null;
+        }
+      }),
+    ).then((items) => {
+      if (!ctl.signal.aborted)
+        cache(Object.fromEntries(items.flatMap((f) => (f ? [[f[0], f]] : []))));
+    });
+    return () => ctl.abort();
+  }, [posts, en]);
   async function load(before?: string, remove?: string) {
     set(true);
     error(false);
@@ -284,40 +305,38 @@ export function Feed({
             </p>
           )}
           {!posts.length && !busy && !failed && (
-            <p>
-              {t(
-                "Пока нет публикаций. Открой фильм и напиши первый отзыв.",
-                "No posts yet. Open a movie and write the first review.",
-              )}
-            </p>
+            <p>{t("Пока нет публикаций.", "No posts yet.")}</p>
           )}
           {posts.map((post) => {
-            const f = films.find((x) => x[0] === post.film);
+            const f =
+              films.find((x) => x[0] === post.film) || titles[post.film];
             return (
-              f && (
-                <div className="review" key={post.updated_at + post.film}>
-                  <Author person={post.wc_profiles} />
-                  <small>
-                    {new Date(post.updated_at).toLocaleString(
-                      en ? "en-US" : "ru-RU",
-                    )}{" "}
-                    {post.rating ? " · ★ " + post.rating + "/10" : ""}
-                  </small>
+              <div className="review" key={post.updated_at + post.film}>
+                <Author person={post.wc_profiles} />
+                <small>
+                  {new Date(post.updated_at).toLocaleString(
+                    en ? "en-US" : "ru-RU",
+                  )}{" "}
+                  {post.rating ? " · ★ " + post.rating + "/10" : ""}
+                </small>
+                {f ? (
                   <FilmLink f={f} open={open} />
-                  <p>{post.body}</p>
-                  {post.own && (
-                    <button
-                      disabled={busy}
-                      onClick={() => {
-                        if (confirm(t("Удалить публикацию?", "Delete post?")))
-                          load(undefined, post.film);
-                      }}
-                    >
-                      {t("Удалить", "Delete")}
-                    </button>
-                  )}
-                </div>
-              )
+                ) : (
+                  <small>TMDB · {post.film}</small>
+                )}
+                <p>{post.body}</p>
+                {post.own && (
+                  <button
+                    disabled={busy}
+                    onClick={() => {
+                      if (confirm(t("Удалить публикацию?", "Delete post?")))
+                        load(undefined, post.film);
+                    }}
+                  >
+                    {t("Удалить", "Delete")}
+                  </button>
+                )}
+              </div>
             );
           })}
           {busy ? (

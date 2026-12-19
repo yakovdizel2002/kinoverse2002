@@ -113,7 +113,10 @@ Deno.serve(async (req) => {
   let data, me;
   try {
     data = await req.json();
-    me = await identify(data.initData);
+    me =
+      data.action === "feed" && !data.mine && !data.initData
+        ? null
+        : await identify(data.initData);
   } catch {
     return fail(401);
   }
@@ -127,7 +130,9 @@ Deno.serve(async (req) => {
       await db.from("wc_profiles").upsert(me).throwOnError();
     else if (data.action === "publish") {
       if (
-        !allowed.includes(data.film) ||
+        typeof data.film !== "string" ||
+        (!allowed.includes(data.film) &&
+          !/^[mt][1-9][0-9]{0,8}$/.test(data.film)) ||
         typeof data.body !== "string" ||
         !data.body.trim() ||
         data.body.length > 3000 ||
@@ -170,7 +175,7 @@ Deno.serve(async (req) => {
         me,
         posts: rows.map(({ author, ...r }) => ({
           ...r,
-          own: author === me.id,
+          own: author === me?.id,
         })),
       },
       { headers: cors },

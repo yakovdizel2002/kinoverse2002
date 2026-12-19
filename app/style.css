@@ -720,3 +720,27 @@ form small {
   border-radius: 12px;
   background: #423569;
 }
+.loadmore {
+  margin: 28px auto;
+}
+.join a {
+  display: inline-flex;
+  align-items: center;
+  color: white;
+}
+.performer {
+  flex: 0 0 86px;
+  font-size: 12px;
+  text-align: center;
+}
+.performer img {
+  margin: 0 auto 7px;
+}
+.performer small {
+  display: block;
+  font-size: 11px;
+}
+.attribution {
+  font-size: 11px;
+  margin: 0 0 18px;
+}

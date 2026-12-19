@@ -307,10 +307,16 @@ export type Film = readonly [
   string,
   string,
   string,
+  string?,
+  string?,
 ];
 export const art = (f: Film, wide = false) =>
-  "https://images.metahub.space/" +
-  (wide ? "background/medium" : "poster/small") +
-  "/tt" +
-  f[0] +
-  "/img";
+  f[10]
+    ? "https://image.tmdb.org/t/p/" +
+      (wide ? "w1280" : "w500") +
+      (wide && f[11] ? f[11] : f[10])
+    : "https://images.metahub.space/" +
+      (wide ? "background/medium" : "poster/small") +
+      "/tt" +
+      f[0] +
+      "/img";
