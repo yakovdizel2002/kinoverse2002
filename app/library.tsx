@@ -292,6 +292,12 @@ type CatalogData = {
   translations: { id: string; name: string }[];
 };
 
+const playerApi =
+  typeof window !== "undefined" &&
+  ["localhost", "127.0.0.1"].includes(window.location.hostname)
+    ? "http://127.0.0.1:8000"
+    : "/player-api";
+
 export function CatalogPlayer({ film, en }: { film: Film; en: boolean }) {
   const [data, setData] = useState<CatalogData | null>(null);
   const [active, setActive] = useState(false);
@@ -320,7 +326,7 @@ export function CatalogPlayer({ film, en }: { film: Film; en: boolean }) {
       query.set("season", String(nextSeason));
       query.set("episode", String(nextEpisode));
       query.set("translation", nextTranslation);
-      const response = await fetch("http://127.0.0.1:8000/api/stream?" + query);
+      const response = await fetch(playerApi + "/api/stream?" + query);
       if (!response.ok) throw Error();
       const result: { streams: { quality: string; url: string }[] } = await response.json();
       const videos = result.streams.filter((item) => /\.mp4(?:[?#]|$)/i.test(item.url));
@@ -338,11 +344,11 @@ export function CatalogPlayer({ film, en }: { film: Film; en: boolean }) {
     setBusy(true);
     setError("");
     try {
-      let response = await fetch("http://127.0.0.1:8000/api/title?" + params);
+      let response = await fetch(playerApi + "/api/title?" + params);
       if (response.status === 404) {
         const retry = new URLSearchParams(params);
         retry.set("serial", String(!serialHint));
-        response = await fetch("http://127.0.0.1:8000/api/title?" + retry);
+        response = await fetch(playerApi + "/api/title?" + retry);
       }
       if (!response.ok) throw Error();
       const info: CatalogData = await response.json();
@@ -609,5 +615,4 @@ export function Player({
     </div>
   );
 }
-
 
