@@ -2,12 +2,14 @@
 import os
 import socket
 import time
+import unicodedata
 from urllib.parse import urlparse
 
 from fastapi import FastAPI, HTTPException, Query
 from fastapi.middleware.cors import CORSMiddleware
 from HdRezkaApi import HdRezkaApi
 from HdRezkaApi.search import HdRezkaSearch
+from HdRezkaApi.types import Movie, TVSeries
 import requests
 import HdRezkaApi.api as rezka_api
 import HdRezkaApi.search as rezka_search
@@ -69,6 +71,55 @@ app.add_middleware(
 
 _cached = None
 _cached_at = 0
+_title_cache = {}
+
+
+def normalized(value):
+    value = unicodedata.normalize("NFKD", value.casefold().replace("ё", "е"))
+    return "".join(char for char in value if char.isalnum())
+
+
+def fix_translators(rezka):
+    try:
+        rezka.translators
+    except KeyError:
+        nodes = rezka.soup.select("#translators-list [data-translator_id]")
+        if not nodes:
+            raise HTTPException(502, "Список озвучек не найден")
+        rezka.__dict__["translators"] = {
+            int(node["data-translator_id"]): {
+                "name": node.get_text(" ", strip=True),
+                "premium": "b-prem_translator" in node.get("class", [])
+                or "b-prem_translator" in node.parent.get("class", []),
+            }
+            for node in nodes
+        }
+
+
+def find_title(title, original, year, serial):
+    key = (normalized(title), normalized(original), year, serial)
+    cached = _title_cache.get(key)
+    if cached and time.monotonic() - cached[1] < 300:
+        return cached[0]
+    origin = os.getenv("REZKA_ORIGIN", "https://rezka.ag/")
+    targets = {normalized(title), normalized(original)} - {""}
+    for query in dict.fromkeys((original, title)):
+        if not query:
+            continue
+        results = HdRezkaSearch(origin)(query)
+        for item in results[:8]:
+            rezka = HdRezkaApi(item["url"])
+            if not rezka.ok or rezka.type != (TVSeries if serial else Movie):
+                continue
+            if year and rezka.releaseYear != year:
+                continue
+            names = {normalized(name) for name in rezka.names + rezka.origNames}
+            if not names.intersection(targets):
+                continue
+            fix_translators(rezka)
+            _title_cache[key] = (rezka, time.monotonic())
+            return rezka
+    raise HTTPException(404, "Источник для этой карточки не найден")
 
 
 def load_title():
@@ -138,6 +189,79 @@ def catalog(rezka):
             for translator_id, name in translations.items()
         ],
     }
+
+
+def title_payload(rezka):
+    if rezka.type == TVSeries:
+        return {"kind": "series", **catalog(rezka)}
+    return {
+        "kind": "movie",
+        "title": rezka.name,
+        "translations": [
+            {"id": str(key), "name": value["name"]}
+            for key, value in rezka.translators.items()
+        ],
+        "seasons": [],
+    }
+
+
+@app.get("/api/title")
+def title_info(
+    title: str = Query(min_length=1, max_length=150),
+    original: str = Query(default="", max_length=150),
+    year: int = Query(default=0, ge=0, le=2100),
+    serial: bool = False,
+):
+    try:
+        return title_payload(find_title(title, original, year, serial))
+    except HTTPException:
+        raise
+    except Exception as exc:
+        raise HTTPException(502, "Источник не ответил") from exc
+
+
+@app.get("/api/stream")
+def title_stream(
+    title: str = Query(min_length=1, max_length=150),
+    original: str = Query(default="", max_length=150),
+    year: int = Query(default=0, ge=0, le=2100),
+    serial: bool = False,
+    season: int = Query(default=0, ge=0, le=50),
+    episode: int = Query(default=0, ge=0, le=100),
+    translation: str = Query(default="", max_length=30),
+):
+    try:
+        rezka = find_title(title, original, year, serial)
+        info = title_payload(rezka)
+        if translation and translation not in {t["id"] for t in info["translations"]}:
+            raise HTTPException(400, "Неизвестная озвучка")
+        if serial:
+            selected = next((s for s in info["seasons"] if s["number"] == season), None)
+            if not selected or episode not in selected["episodes"]:
+                raise HTTPException(404, "Серия не найдена")
+            item = rezka.getStream(str(season), str(episode), translation=translation or None)
+        else:
+            item = rezka.getStream(translation=translation or None)
+        return stream_payload(item)
+    except HTTPException:
+        raise
+    except Exception as exc:
+        raise HTTPException(502, "Не удалось получить ссылку") from exc
+
+
+def stream_payload(item):
+    videos = getattr(item, "videos", {}) or {}
+    choices = []
+    for quality, urls in videos.items():
+        if any(tag in quality.casefold() for tag in ("ultra", "2k", "4k")):
+            continue
+        for url in urls:
+            parsed = urlparse(url)
+            if parsed.scheme == "https" and parsed.netloc:
+                choices.append({"quality": quality, "url": url})
+    if not choices:
+        raise HTTPException(404, "Прямой поток недоступен")
+    return {"streams": choices}
 
 
 @app.get("/health")
