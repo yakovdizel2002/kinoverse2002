@@ -275,13 +275,30 @@ def normalized(value):
     return "".join(char for char in value if char.isalnum())
 
 
+def normalized_title_match(value):
+    cleaned = re.sub(r"\s*[\[(]?(?:тв|tv)\s*-?\s*\d+[\])]?\s*$", "", value.casefold())
+    return normalized(cleaned)
+
+
+def extract_year(rezka, item):
+    try:
+        return int(rezka.releaseYear)
+    except (ValueError, TypeError, AttributeError):
+        pass
+    for text in (item.get("info", ""), item.get("url", ""), rezka.name or ""):
+        match = re.search(r"\b(19\d{2}|20\d{2})\b", str(text))
+        if match:
+            return int(match.group(1))
+    return 0
+
+
 def fix_translators(rezka):
     try:
         rezka.translators
     except KeyError:
         nodes = rezka.soup.select("#translators-list [data-translator_id]")
         if not nodes:
-            raise HTTPException(502, "Список озвучек не найден")
+            raise HTTPException(404, "Список озвучек не найден")
         rezka.__dict__["translators"] = {
             int(node["data-translator_id"]): {
                 "name": node.get_text(" ", strip=True),
@@ -298,21 +315,30 @@ def find_title(title, original, year, serial):
     if cached and time.monotonic() - cached[1] < 300:
         return cached[0]
     origin = os.getenv("REZKA_ORIGIN", "https://rezka.ag/")
-    targets = {normalized(title), normalized(original)} - {""}
+    targets = {normalized_title_match(title), normalized_title_match(original)} - {""}
     for query in dict.fromkeys((original, title)):
         if not query:
             continue
         results = HdRezkaSearch(origin)(query)
         for item in results[:8]:
-            rezka = HdRezkaApi(item["url"])
-            if not rezka.ok or rezka.type != (TVSeries if serial else Movie):
+            try:
+                rezka = HdRezkaApi(item["url"])
+                if not rezka.ok or rezka.type != (TVSeries if serial else Movie):
+                    continue
+                if year and extract_year(rezka, item) != year:
+                    continue
+                names = {
+                    normalized_title_match(name)
+                    for name in (rezka.names + rezka.origNames)
+                    if name
+                }
+                if not names.intersection(targets):
+                    continue
+                fix_translators(rezka)
+            except HTTPException:
+                raise
+            except (ValueError, KeyError, AttributeError):
                 continue
-            if year and rezka.releaseYear != year:
-                continue
-            names = {normalized(name) for name in rezka.names + rezka.origNames}
-            if not names.intersection(targets):
-                continue
-            fix_translators(rezka)
             _title_cache[key] = (rezka, time.monotonic())
             return rezka
     raise HTTPException(404, "Источник для этой карточки не найден")
@@ -437,9 +463,24 @@ def title_stream(
             if not selected or episode not in selected["episodes"]:
                 raise HTTPException(404, "Серия не найдена")
             item = rezka.getStream(str(season), str(episode), translation=translation or None)
-        else:
-            item = rezka.getStream(translation=translation or None)
-        return stream_payload(item, serial, request)
+            return stream_payload(item, serial, request)
+        candidates = [translation] if translation else []
+        for t in info["translations"]:
+            if t["id"] not in candidates:
+                candidates.append(t["id"])
+        last_error = None
+        for candidate in candidates[:5]:
+            try:
+                item = rezka.getStream(translation=candidate or None)
+                return stream_payload(item, serial, request)
+            except (FetchFailed, HTTPException) as exc:
+                last_error = exc
+                continue
+        if isinstance(last_error, HTTPException):
+            raise last_error
+        if isinstance(last_error, FetchFailed):
+            raise last_error
+        raise HTTPException(404, "Полное видео не найдено")
     except FetchFailed as exc:
         raise HTTPException(502, "Источник не отдал адрес видео") from exc
     except HTTPException:
