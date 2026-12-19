@@ -173,6 +173,8 @@ def stream(
         videos = getattr(item, "videos", {}) or {}
         choices = []
         for quality, urls in videos.items():
+            if "ultra" in quality.casefold():
+                continue
             for url in urls:
                 parsed = urlparse(url)
                 if parsed.scheme == "https" and parsed.netloc:
