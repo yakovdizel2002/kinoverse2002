@@ -750,18 +750,18 @@ export default function App() {
                   {movie[2] || "—"} · {movie[4]} · {movie[6]}
                 </div>
                 <CommunityScore film={movie} en={en} scores={scores} />
-                <CardPlayback
-                  key={key + movie[0]}
-                  profile={key}
-                  film={movie}
-                  en={en}
-                />
                 <p>
                   {details?.key === detailKey
                     ? details.overview ||
                       t("Описание отсутствует", "No synopsis available")
                     : movie[7] || t("Загружаем описание…", "Loading synopsis…")}
                 </p>
+                <CardPlayback
+                  key={key + movie[0]}
+                  profile={key}
+                  film={movie}
+                  en={en}
+                />
                 {!canWatch(movie) && (
                   <small>
                     <Clapperboard size={16} />{" "}
