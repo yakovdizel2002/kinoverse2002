@@ -28,6 +28,7 @@ import {
 import { WatchPartyRoom, filmToPartyFilm } from "./WatchPartyRoom";
 import type { PartyFilm } from "./watchParty";
 import { HomeSidebar, FilmReviews } from "./HomeSidebar";
+import { UserProfileModal } from "./UserProfileModal";
 import {
   films as originals,
   Film,
@@ -516,6 +517,20 @@ export default function App() {
                   ? (matches.get(b[0]) ?? 70) - (matches.get(a[0]) ?? 70)
                   : 0,
           );
+  const autoFillRef = useRef<{ key: string; count: number }>({ key: "", count: 0 });
+  const autoFillKey = `${tab}:${mode}:${kind}:${genre}:${country}:${year}:${q}:${en}`;
+  useEffect(() => {
+    if (tab !== 2 || mode !== 0) return;
+    if (autoFillRef.current.key !== autoFillKey) {
+      autoFillRef.current = { key: autoFillKey, count: 0 };
+    }
+    const isSparseKind = kind === 3 || kind === 4 || kind === 5;
+    if (!isSparseKind && !genre && !country && !year) return;
+    if (remote.pending || remote.error || !remote.more) return;
+    if (results.length >= 24 || autoFillRef.current.count >= 4) return;
+    autoFillRef.current.count += 1;
+    void remote.nextBatch(5);
+  }, [autoFillKey, tab, mode, kind, genre, country, year, results.length, remote.pending, remote.error, remote.more, remote.nextBatch]);
   function filter(
     label: string,
     options: string[],
@@ -1282,6 +1297,7 @@ export default function App() {
           )
         )}
       </dialog>
+      <UserProfileModal films={films} open={open} t={t} en={en} />
     </>
   );
 }

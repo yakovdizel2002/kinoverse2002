@@ -170,11 +170,67 @@ export function useCatalog(en: boolean, search: string, tryFallback = false) {
       abort.abort();
     };
   }, [key, request, en, search, page, tryFallback]);
+  async function nextBatch(count = 5) {
+    if (pending) return;
+    const startPage = state.key === key ? state.page + 1 : 2;
+    wait(true);
+    fail(false);
+    try {
+      const pages = Array.from({ length: count }, (_, i) => startPage + i);
+      const responses = await Promise.allSettled(
+        pages.map(async (p) => {
+          const params = new URLSearchParams({
+            lang: en ? "en" : "ru",
+            q: search.slice(0, 100),
+            page: String(p),
+          });
+          const res = await fetch(apiURL + "?" + params, {
+            signal: AbortSignal.timeout(8500),
+          });
+          if (!res.ok) throw Error();
+          const data = await res.json();
+          return {
+            page: p,
+            more: Boolean(data.more),
+            items: (data.items as Item[]).map((x) => asFilm(x, en)),
+          };
+        }),
+      );
+      const ok = responses
+        .filter((r): r is PromiseFulfilledResult<{ page: number; more: boolean; items: Film[] }> => r.status === "fulfilled")
+        .map((r) => r.value)
+        .sort((a, b) => a.page - b.page);
+      if (!ok.length) {
+        fail(true);
+        return;
+      }
+      const last = ok[ok.length - 1];
+      const added = ok.flatMap((r) => r.items);
+      set((prev) => {
+        const base = prev.key === key ? prev.items : [];
+        const seen = new Set(base.map((f) => f[0]));
+        const merged = base.concat(added.filter((f) => {
+          if (seen.has(f[0])) return false;
+          seen.add(f[0]);
+          return true;
+        }));
+        return {
+          key,
+          page: last.page,
+          more: last.more && last.page < 500,
+          items: merged,
+        };
+      });
+    } finally {
+      wait(false);
+    }
+  }
   return {
     items: state.key === key ? state.items : [],
     pending,
     error,
     more: state.key === key && state.more,
     next: () => change({ key, page: error ? page : state.page + 1 }),
+    nextBatch,
   };
 }

@@ -1,7 +1,7 @@
 import { recordWatch, readWatch, clock, part, type Watch } from "./history";
 import CinemaPlayer from "./CinemaPlayer";
-import { useEffect, useMemo, useState, useRef, type FormEvent } from "react";
-import { Play, ChevronLeft, ChevronRight, Check } from "lucide-react";
+import { useEffect, useMemo, useState, useRef } from "react";
+import { Play, ChevronLeft, ChevronRight } from "lucide-react";
 import { apiURL, communityURL } from "./endpoints";
 import { asFilm } from "./catalog";
 import { Film, art, artwork, portrait } from "./data";
@@ -267,8 +267,6 @@ const playerApi =
     ? "http://127.0.0.1:8000"
     : "/player-api";
 
-const EPISODE_PAGE_SIZE = 24;
-
 export function CatalogPlayer({
   film,
   en,
@@ -311,8 +309,6 @@ export function CatalogPlayer({
   const [active, setActive] = useState(false);
   const [season, setSeason] = useState(0);
   const [episode, setEpisode] = useState(0);
-  const [epPage, setEpPage] = useState(0);
-  const [jumpInput, setJumpInput] = useState("");
   const [translation, setTranslation] = useState("");
   const [stream, setStream] = useState("");
   const [error, setError] = useState("");
@@ -381,12 +377,6 @@ export function CatalogPlayer({
   });
   const episodes =
     data?.seasons.find((item) => item.number === season)?.episodes || [];
-  const totalPages = Math.max(1, Math.ceil(episodes.length / EPISODE_PAGE_SIZE));
-  const safePage = Math.min(epPage, totalPages - 1);
-  const visibleEpisodes = episodes.slice(
-    safePage * EPISODE_PAGE_SIZE,
-    (safePage + 1) * EPISODE_PAGE_SIZE,
-  );
   const currentIdx = episodes.indexOf(episode);
 
   const nextUnwatched = useMemo(() => {
@@ -409,21 +399,8 @@ export function CatalogPlayer({
   ) {
     setSeason(nextSeason);
     setEpisode(nextEpisode);
-    const sEps =
-      info.seasons.find((item) => item.number === nextSeason)?.episodes || [];
-    const idx = sEps.indexOf(nextEpisode);
-    if (idx >= 0) setEpPage(Math.floor(idx / EPISODE_PAGE_SIZE));
     if (autoPlay) void play(info, nextSeason, nextEpisode, nextTranslation);
     else cancelPlayback();
-  }
-
-  function handleJump(event: FormEvent) {
-    event.preventDefault();
-    if (!data) return;
-    const num = Number(jumpInput.trim());
-    if (!Number.isFinite(num) || !episodes.includes(num)) return;
-    setJumpInput("");
-    selectEpisode(data, season, num, translation, true);
   }
 
   async function play(
@@ -439,7 +416,7 @@ export function CatalogPlayer({
     activeRequest.current?.abort();
     const controller = new AbortController();
     activeRequest.current = controller;
-    const signal = AbortSignal.any([controller.signal, AbortSignal.timeout(20000)]);
+    const signal = AbortSignal.any([controller.signal, AbortSignal.timeout(10000)]);
     setBusy(true);
     setError("");
     setUnavailable(false);
@@ -484,7 +461,7 @@ export function CatalogPlayer({
     activeRequest.current?.abort();
     const controller = new AbortController();
     activeRequest.current = controller;
-    const signal = AbortSignal.any([controller.signal, AbortSignal.timeout(20000)]);
+    const signal = AbortSignal.any([controller.signal, AbortSignal.timeout(10000)]);
     setBusy(true);
     setError("");
     setUnavailable(false);
@@ -521,12 +498,8 @@ export function CatalogPlayer({
         info.translations.find((x) => x.id === previous?.voice)?.id ??
         info.translations[0]?.id ??
         "";
-      const sEps =
-        info.seasons.find((item) => item.number === sn)?.episodes || [];
-      const idx = sEps.indexOf(ep);
       setSeason(sn);
       setEpisode(ep);
-      setEpPage(idx >= 0 ? Math.floor(idx / EPISODE_PAGE_SIZE) : 0);
       setTranslation(voice);
       if (info.kind === "movie") await play(info, 0, 0, voice, !previous?.voice);
       else if (selected && (requested || !previous?.done))
@@ -562,71 +535,83 @@ export function CatalogPlayer({
           {data && (
             <div className="catalogControls">
               {data.kind === "series" && (
-                <label>
-                  {en ? "Season" : "Сезон"}
+                <div className="epSelectRow">
                   <select
+                    className="epSelectPill"
+                    aria-label={en ? "Season" : "Сезон"}
                     value={season}
                     onChange={(event) => {
                       const next = Number(event.target.value);
-                      setSeason(next);
-                      setEpisode(
+                      const firstEp =
                         data.seasons.find((item) => item.number === next)
-                          ?.episodes[0] || 0,
-                      );
-                      setEpPage(0);
-                      cancelPlayback();
+                          ?.episodes[0] || 0;
+                      selectEpisode(data, next, firstEp, translation, Boolean(stream));
                     }}
                   >
                     {data.seasons.map((item) => (
                       <option key={item.number} value={item.number}>
-                        {en ? "Season" : "Сезон"} {item.number} (
-                        {item.episodes.length})
+                        {en ? `Season ${item.number}` : `${item.number} сезон`}
                       </option>
                     ))}
                   </select>
-                </label>
-              )}
-              {data.translations.length > 1 && (
-                <label>
-                  {en ? "Audio" : "Озвучка"}
                   <select
-                    value={translation}
+                    className="epSelectPill"
+                    aria-label={en ? "Episode" : "Серия"}
+                    value={episode}
                     onChange={(event) => {
-                      setTranslation(event.target.value);
-                      cancelPlayback();
+                      const nextEp = Number(event.target.value);
+                      selectEpisode(data, season, nextEp, translation, true);
                     }}
                   >
-                    {data.translations.map((item) => (
-                      <option key={item.id} value={item.id}>
-                        {item.name}
+                    {episodes.map((num) => (
+                      <option key={num} value={num}>
+                        {en ? `Episode ${num}` : `${num} серия`}
                       </option>
                     ))}
                   </select>
-                </label>
+                </div>
               )}
-              {data.kind === "series" && nextUnwatched && (
+              {data.translations.length > 1 && (
+                <select
+                  className="epSelectPill"
+                  aria-label={en ? "Audio" : "Озвучка"}
+                  value={translation}
+                  onChange={(event) => {
+                    const nextVoice = event.target.value;
+                    setTranslation(nextVoice);
+                    if (stream) void play(data, season, episode, nextVoice);
+                    else cancelPlayback();
+                  }}
+                >
+                  {data.translations.map((item) => (
+                    <option key={item.id} value={item.id}>
+                      {item.name}
+                    </option>
+                  ))}
+                </select>
+              )}
+              {data.kind === "series" && !stream && episode > 0 && (
                 <button
                   type="button"
                   className="epNextBtn"
                   disabled={busy}
                   onClick={() =>
-                    selectEpisode(
+                    play(
                       data,
-                      nextUnwatched.season,
-                      nextUnwatched.episode,
+                      nextUnwatched && !previous?.done ? nextUnwatched.season : season,
+                      nextUnwatched && !previous?.done ? nextUnwatched.episode : episode,
                       translation,
-                      true,
                     )
                   }
                 >
                   <Play size={15} />{" "}
-                  {nextUnwatched.watch && !nextUnwatched.watch.done
+                  {nextUnwatched?.watch && !nextUnwatched.watch.done
                     ? en
                       ? `Continue S${nextUnwatched.season} E${nextUnwatched.episode}`
                       : `Продолжить С${nextUnwatched.season} Э${nextUnwatched.episode}`
                     : en
-                      ? `Next unwatched: S${nextUnwatched.season} E${nextUnwatched.episode}`
-                      : `Следующая: С${nextUnwatched.season} Э${nextUnwatched.episode}`}
+                      ? `Watch S${season} E${episode}`
+                      : `Смотреть ${season} сезон ${episode} серию`}
                 </button>
               )}
               {data.kind === "movie" && (
@@ -699,145 +684,42 @@ export function CatalogPlayer({
                 onStuck={backup.current ? recover : undefined}
                 onError={e => void recover(e.currentTarget)}
               />
-              {data?.kind === "series" && episodes.length > 1 && (
-                <div className="epNavRow">
-                  <button
-                    type="button"
-                    disabled={busy || currentIdx <= 0}
-                    onClick={() =>
-                      selectEpisode(
-                        data,
-                        season,
-                        episodes[currentIdx - 1],
-                        translation,
-                        true,
-                      )
-                    }
-                  >
-                    <ChevronLeft size={16} />{" "}
-                    {en ? "Prev episode" : "Предыдущая серия"}
-                  </button>
-                  <button
-                    type="button"
-                    disabled={busy || currentIdx < 0 || currentIdx >= episodes.length - 1}
-                    onClick={() =>
-                      selectEpisode(
-                        data,
-                        season,
-                        episodes[currentIdx + 1],
-                        translation,
-                        true,
-                      )
-                    }
-                  >
-                    {en ? "Next episode" : "Следующая серия"}{" "}
-                    <ChevronRight size={16} />
-                  </button>
-                </div>
-              )}
             </>
           )}
-          {data?.kind === "series" && episodes.length > 0 && (
-            <div className="epSection">
-              {totalPages > 1 && (
-                <div className="epRanges">
-                  <div className="epRangeTabs" role="tablist">
-                    {Array.from({ length: totalPages }, (_, pageIdx) => {
-                      const start = pageIdx * EPISODE_PAGE_SIZE;
-                      const slice = episodes.slice(
-                        start,
-                        start + EPISODE_PAGE_SIZE,
-                      );
-                      const label =
-                        slice.length > 1
-                          ? `${slice[0]}–${slice[slice.length - 1]}`
-                          : String(slice[0]);
-                      return (
-                        <button
-                          key={pageIdx}
-                          type="button"
-                          role="tab"
-                          aria-selected={safePage === pageIdx}
-                          className={
-                            "epRangeTab" +
-                            (safePage === pageIdx ? " active" : "")
-                          }
-                          onClick={() => setEpPage(pageIdx)}
-                        >
-                          {label}
-                        </button>
-                      );
-                    })}
-                  </div>
-                  <form className="epJump" onSubmit={handleJump}>
-                    <input
-                      type="number"
-                      min={episodes[0]}
-                      max={episodes[episodes.length - 1]}
-                      value={jumpInput}
-                      onChange={(e) => setJumpInput(e.target.value)}
-                      placeholder={en ? "Ep #" : "Серия #"}
-                      aria-label={en ? "Jump to episode" : "Перейти к серии"}
-                    />
-                    <button type="submit">{en ? "Go" : "Перейти"}</button>
-                  </form>
-                </div>
-              )}
-              <div className="epList" role="list">
-                {visibleEpisodes.map((num) => {
-                  const w = watchMap.get(`${season}:${num}`);
-                  const pct =
-                    w && w.duration > 0
-                      ? Math.min(100, Math.round((100 * w.position) / w.duration))
-                      : 0;
-                  const isCurrent = num === episode && Boolean(stream);
-                  return (
-                    <button
-                      key={num}
-                      type="button"
-                      role="listitem"
-                      disabled={busy}
-                      className={
-                        "epRow" +
-                        (isCurrent ? " current" : "") +
-                        (w?.done ? " done" : "")
-                      }
-                      onClick={() =>
-                        selectEpisode(data, season, num, translation, true)
-                      }
-                    >
-                      <span className="epNum">
-                        {w?.done ? (
-                          <Check size={14} />
-                        ) : (
-                          <Play size={13} fill="currentColor" />
-                        )}
-                      </span>
-                      <span className="epInfo">
-                        <strong>
-                          {en ? `Episode ${num}` : `Серия ${num}`}
-                        </strong>
-                        <small>
-                          {w?.done
-                            ? en
-                              ? "Watched"
-                              : "Просмотрено"
-                            : w && w.position > 0
-                              ? `${clock(w.position)} / ${clock(w.duration)}`
-                              : en
-                                ? "Not watched"
-                                : "Не просмотрено"}
-                        </small>
-                      </span>
-                      {pct > 0 && !w?.done && (
-                        <span className="epMeter" aria-hidden="true">
-                          <i style={{ width: `${pct}%` }} />
-                        </span>
-                      )}
-                    </button>
-                  );
-                })}
-              </div>
+          {data?.kind === "series" && episodes.length > 1 && stream && (
+            <div className="epNavRow">
+              <button
+                type="button"
+                disabled={busy || currentIdx <= 0}
+                onClick={() =>
+                  selectEpisode(
+                    data,
+                    season,
+                    episodes[currentIdx - 1],
+                    translation,
+                    true,
+                  )
+                }
+              >
+                <ChevronLeft size={16} />{" "}
+                {en ? "Previous episode" : "Предыдущая серия"}
+              </button>
+              <button
+                type="button"
+                disabled={busy || currentIdx < 0 || currentIdx >= episodes.length - 1}
+                onClick={() =>
+                  selectEpisode(
+                    data,
+                    season,
+                    episodes[currentIdx + 1],
+                    translation,
+                    true,
+                  )
+                }
+              >
+                {en ? "Next episode" : "Следующая серия"}{" "}
+                <ChevronRight size={16} />
+              </button>
             </div>
           )}
           {error && (

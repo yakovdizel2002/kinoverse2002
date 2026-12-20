@@ -119,30 +119,49 @@ export function EmojiPicker({
   );
 }
 
-export function userProfileUrl(username?: string | null): string | null {
-  if (!username) return null;
-  const clean = username.trim().replace(/^@+/, "");
-  if (!clean || clean.toLowerCase() === "guest") return null;
-  if (!/^[a-zA-Z0-9_]{3,32}$/.test(clean)) return null;
-  return `https://t.me/${clean}`;
+export function openUserProfile(person: {
+  name: string;
+  username?: string | null;
+  photo?: string | null;
+}) {
+  if (typeof window === "undefined") return;
+  const clean = (person.username || "").trim().replace(/^@+/, "");
+  if (clean.toLowerCase() === "guest" && !person.name) return;
+  window.dispatchEvent(
+    new CustomEvent("wc-open-profile", {
+      detail: {
+        name: person.name,
+        username: clean || null,
+        photo: person.photo || null,
+      },
+    }),
+  );
+}
+
+export function isGuestHandle(username?: string | null, name?: string): boolean {
+  const clean = (username || "").trim().replace(/^@+/, "").toLowerCase();
+  if (clean === "guest") return true;
+  if (!clean && (!name || name === "Гость" || name === "Guest")) return true;
+  return false;
 }
 
 export function UserHandleLink({
   name,
   username,
+  photo,
   className = "",
   showAt = false,
 }: {
   name: string;
   username?: string | null;
+  photo?: string | null;
   className?: string;
   showAt?: boolean;
 }) {
-  const url = userProfileUrl(username);
   const clean = username?.trim().replace(/^@+/, "") || "";
   const content = showAt ? (clean ? `@${clean}` : name) : name;
 
-  if (!url) {
+  if (isGuestHandle(username, name)) {
     return (
       <b className={className}>
         {content}
@@ -154,17 +173,19 @@ export function UserHandleLink({
   }
 
   return (
-    <a
-      href={url}
-      target="_blank"
-      rel="noopener noreferrer"
+    <button
+      type="button"
       className={`userProfileLink ${className}`.trim()}
-      title={`Открыть профиль @${clean}`}
+      title={`Открыть профиль ${name}`}
+      onClick={(e) => {
+        e.stopPropagation();
+        openUserProfile({ name, username: clean || null, photo });
+      }}
     >
       <b>
         {content}
         {!showAt && clean ? <small>@{clean}</small> : null}
       </b>
-    </a>
+    </button>
   );
 }

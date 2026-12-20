@@ -4,7 +4,7 @@ import { roles, knownFor } from "./cast";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { Film, artwork } from "./data";
 import { credits, people } from "./cast";
-import { userProfileUrl } from "./EmojiPicker";
+import { openUserProfile, isGuestHandle } from "./EmojiPicker";
 type Person = { name: string; username?: string; photo?: string };
 export type Account = Person & {
   id: number;
@@ -555,7 +555,6 @@ function Portrait({ photo, name }: { photo?: string; name: string }) {
   );
 }
 export function Author({ person }: { person: Person }) {
-  const url = userProfileUrl(person.username);
   const inner = (
     <>
       <Portrait key={person.photo} {...person} />
@@ -565,17 +564,19 @@ export function Author({ person }: { person: Person }) {
       </div>
     </>
   );
-  if (url) {
+  if (!isGuestHandle(person.username, person.name)) {
     return (
-      <a
+      <button
+        type="button"
         className="by userProfileLink"
-        href={url}
-        target="_blank"
-        rel="noopener noreferrer"
-        title={`Открыть профиль @${person.username?.replace(/^@+/, "")}`}
+        title={`Открыть профиль ${person.name}`}
+        onClick={(e) => {
+          e.stopPropagation();
+          openUserProfile(person);
+        }}
       >
         {inner}
-      </a>
+      </button>
     );
   }
   return <div className="by">{inner}</div>;

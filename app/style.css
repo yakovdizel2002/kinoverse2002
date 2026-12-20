@@ -1414,6 +1414,36 @@ form small {
 
 
 /* Episode list, range tabs (anime), skip intro, auto-next, Apple emoji picker & clickable handles */
+.epSelectRow {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+.epSelectPill {
+  appearance: none;
+  -webkit-appearance: none;
+  background-color: #1f1f22;
+  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='14' height='14' viewBox='0 0 24 24' fill='none' stroke='%239ca3af' stroke-width='2.4' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpolyline points='6 9 12 15 18 9'/%3E%3C/svg%3E");
+  background-repeat: no-repeat;
+  background-position: right 12px center;
+  border: 1px solid #ffffff14;
+  border-radius: 10px;
+  color: #f4f4f5;
+  font-size: 14px;
+  font-weight: 500;
+  padding: 9px 36px 9px 14px;
+  min-width: 118px;
+  cursor: pointer;
+}
+.epSelectPill:hover {
+  background-color: #29292e;
+  border-color: #ffffff28;
+}
+.epSelectPill option {
+  background: #18181b;
+  color: #f4f4f5;
+}
 .epNextBtn {
   display: inline-flex;
   align-items: center;
@@ -1629,4 +1659,163 @@ form small {
   color: #c8adff;
   text-decoration: underline;
   text-underline-offset: 2px;
+}
+
+button.userProfileLink {
+  background: transparent;
+  border: 0;
+  padding: 0;
+  margin: 0;
+  font: inherit;
+  text-align: left;
+  display: inline-flex;
+  align-items: center;
+}
+.wcProfileBackdrop {
+  position: fixed;
+  inset: 0;
+  z-index: 90;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 16px;
+  background: rgba(6, 4, 12, 0.72);
+  backdrop-filter: blur(8px);
+}
+.wcProfileCard {
+  position: relative;
+  width: min(460px, 100%);
+  max-height: 82vh;
+  display: grid;
+  gap: 16px;
+  padding: 20px;
+  border-radius: 18px;
+  background: #171324;
+  border: 1px solid #ffffff1f;
+  color: #f4f4f5;
+  box-shadow: 0 24px 60px rgba(0, 0, 0, 0.55);
+  overflow: hidden;
+}
+.wcProfileClose {
+  position: absolute;
+  top: 14px;
+  right: 14px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 32px;
+  height: 32px;
+  border-radius: 9px;
+  background: #ffffff12;
+  color: #d6d0e4;
+}
+.wcProfileHead {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  padding-right: 36px;
+}
+.wcProfileAvatar {
+  width: 56px;
+  height: 56px;
+  border-radius: 50%;
+  object-fit: cover;
+  flex-shrink: 0;
+}
+.wcProfileInitial {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  background: #a77aff33;
+  color: #d7c3ff;
+  font-size: 22px;
+  font-weight: 700;
+  border: 1px solid #a77aff66;
+}
+.wcProfileMeta h3 {
+  margin: 0;
+  font-size: 18px;
+}
+.wcProfileMeta span {
+  font-size: 13px;
+  color: #a9a2be;
+}
+.wcProfileStats {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  gap: 8px;
+}
+.wcProfileStats > div {
+  display: grid;
+  gap: 2px;
+  padding: 10px;
+  border-radius: 12px;
+  background: #ffffff0a;
+  border: 1px solid #ffffff10;
+  text-align: center;
+}
+.wcProfileStats strong {
+  font-size: 16px;
+}
+.wcProfileStats small {
+  font-size: 12px;
+  color: #a9a2be;
+}
+.wcProfileList {
+  display: grid;
+  gap: 10px;
+  overflow-y: auto;
+  max-height: 44vh;
+  padding-right: 4px;
+}
+.wcProfileEmpty {
+  margin: 8px 0;
+  font-size: 13px;
+  color: #a9a2be;
+  text-align: center;
+}
+.wcProfileItem {
+  display: grid;
+  gap: 6px;
+  padding: 12px;
+  border-radius: 12px;
+  background: #ffffff09;
+  border: 1px solid #ffffff10;
+}
+.wcProfileItemTop {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+.wcProfileFilmBtn {
+  background: transparent;
+  padding: 0;
+  color: #c8adff;
+  font-weight: 600;
+  font-size: 14px;
+  text-align: left;
+  cursor: pointer;
+}
+.wcProfileFilmBtn:hover:not(:disabled) {
+  text-decoration: underline;
+}
+.wcProfileScore {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  font-size: 12px;
+  font-weight: 700;
+  color: #ffd166;
+  flex-shrink: 0;
+}
+.wcProfileItem p {
+  margin: 0;
+  font-size: 13px;
+  line-height: 1.45;
+  white-space: pre-wrap;
+}
+.wcProfileItem small {
+  font-size: 11px;
+  color: #968fad;
 }
