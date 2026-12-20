@@ -1,0 +1,121 @@
+<!doctype html>
+<html lang="ru">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Stream Aggregator — SSE + hls.js Mirror Fallback Demo</title>
+  <script src="https://cdn.jsdelivr.net/npm/hls.js@1.5.17/dist/hls.min.js"></script>
+  <style>
+    body { font-family: system-ui, sans-serif; background: #0e0e14; color: #f2f1f8; margin: 0; padding: 24px; }
+    .top { display: flex; gap: 12px; align-items: center; flex-wrap: wrap; margin-bottom: 18px; }
+    button { background: #7c4dff; color: #fff; border: 0; padding: 10px 16px; border-radius: 10px; font-weight: 600; cursor: pointer; }
+    video { width: 100%; max-width: 820px; background: #000; border-radius: 14px; display: block; margin-bottom: 12px; }
+    .status { font-size: 13px; color: #b7b4cf; margin-bottom: 18px; }
+    .feed { display: grid; grid-template-columns: repeat(auto-fill, minmax(260px, 1fr)); gap: 14px; max-width: 820px; }
+    .card { background: #191824; border: 1px solid #2e2b42; border-radius: 14px; padding: 14px; cursor: pointer; }
+    .card:hover { border-color: #7c4dff; }
+    .meta { font-size: 12px; color: #9c98b8; margin-top: 6px; }
+  </style>
+</head>
+<body>
+  <div class="top">
+    <h2 style="margin:0">Stream Aggregator Feed (SSE)</h2>
+    <button id="loadBtn">Загрузить ленту</button>
+  </div>
+  <video id="player" controls playsinline></video>
+  <div class="status" id="status">Нажми «Загрузить ленту», чтобы получить видео от самого быстрого к самому долгому.</div>
+  <div class="feed" id="feed"></div>
+
+  <script>
+    const API_BASE = "http://127.0.0.1:4000";
+    const videoEl = document.getElementById("player");
+    const statusEl = document.getElementById("status");
+    const feedEl = document.getElementById("feed");
+
+    let activeHls = null;
+    let bufferTimer = null;
+
+    function destroyPlayer() {
+      if (bufferTimer) { clearTimeout(bufferTimer); bufferTimer = null; }
+      if (activeHls) { activeHls.destroy(); activeHls = null; }
+      videoEl.onerror = null;
+      videoEl.onwaiting = null;
+      videoEl.onplaying = null;
+    }
+
+    /**
+     * Play a video with automatic fallback through the sorted mirrors array
+     * on fatal playback error OR prolonged buffering (> 4s).
+     */
+    function playWithFallback(item, index = 0) {
+      destroyPlayer();
+      const mirrors = Array.isArray(item.mirrors) && item.mirrors.length
+        ? item.mirrors
+        : [{ source: "primary", url: item.streamUrl, type: item.streamUrl?.includes(".m3u8") ? "hls" : "mp4", latencyMs: item.latencyMs }];
+
+      if (index >= mirrors.length) {
+        statusEl.textContent = `Все зеркала для «${item.title}» недоступны.`;
+        return;
+      }
+
+      const mirror = mirrors[index];
+      const fallback = (reason) => {
+        statusEl.textContent = `Зеркало ${mirror.source} (${reason}) — переключаюсь на резерв…`;
+        playWithFallback(item, index + 1);
+      };
+
+      statusEl.textContent = `Воспроизведение «${item.title}» · источник: ${mirror.source} (${mirror.latencyMs} мс, ${mirror.type.toUpperCase()})`;
+
+      // Auto-switch mirror if stalled/buffering for > 4 seconds.
+      videoEl.onwaiting = () => {
+        if (bufferTimer) clearTimeout(bufferTimer);
+        bufferTimer = setTimeout(() => fallback("долгая буферизация"), 4000);
+      };
+      videoEl.onplaying = () => {
+        if (bufferTimer) { clearTimeout(bufferTimer); bufferTimer = null; }
+      };
+
+      if (mirror.type === "hls" && window.Hls && Hls.isSupported()) {
+        const hls = new Hls({ maxBufferLength: 20, lowLatencyMode: false });
+        activeHls = hls;
+        hls.on(Hls.Events.ERROR, (_ev, data) => {
+          if (data.fatal) fallback(data.type || "ошибка HLS");
+        });
+        hls.loadSource(mirror.url);
+        hls.attachMedia(videoEl);
+        hls.on(Hls.Events.MANIFEST_PARSED, () => videoEl.play().catch(() => {}));
+      } else {
+        videoEl.src = mirror.url;
+        videoEl.onerror = () => fallback("ошибка загрузки");
+        videoEl.play().catch(() => {});
+      }
+    }
+
+    document.getElementById("loadBtn").addEventListener("click", () => {
+      feedEl.innerHTML = "";
+      statusEl.textContent = "Подключаюсь к /feed-stream (SSE)…";
+      const es = new EventSource(`${API_BASE}/feed-stream`);
+
+      es.addEventListener("video", (ev) => {
+        const item = JSON.parse(ev.data);
+        const card = document.createElement("div");
+        card.className = "card";
+        card.innerHTML = `<strong>${item.title}</strong><div class="meta">${item.latencyMs} мс · зеркал: ${item.mirrors.length} · ${item.mirrors[0]?.type?.toUpperCase() || "MP4"}</div>`;
+        card.onclick = () => playWithFallback(item, 0);
+        feedEl.appendChild(card);
+        statusEl.textContent = `Получено «${item.title}» за ${item.latencyMs} мс`;
+      });
+
+      es.addEventListener("done", () => {
+        es.close();
+        statusEl.textContent = "Лента загружена (от самого быстрого к самому долгому).";
+      });
+
+      es.onerror = () => {
+        es.close();
+        statusEl.textContent = "Ошибка подключения к SSE /feed-stream.";
+      };
+    });
+  </script>
+</body>
+</html>

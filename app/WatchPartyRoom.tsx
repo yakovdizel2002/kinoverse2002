@@ -102,6 +102,8 @@ export function WatchPartyRoom({
   const [film, setFilm] = useState<PartyFilm | null>(null);
   const [catalog, setCatalog] = useState<CatalogData | null>(null);
   const [streamUrl, setStreamUrl] = useState("");
+  const [mirrors, setMirrors] = useState<{ source: string; url: string; latencyMs: number; translation?: string }[]>([]);
+  const [mirrorIdx, setMirrorIdx] = useState(0);
   const [loadingStream, setLoadingStream] = useState(false);
   const [streamError, setStreamError] = useState("");
 
@@ -380,10 +382,23 @@ export function WatchPartyRoom({
         });
         const sres = await fetch(`${playerApi}/api/stream?${q}`);
         if (!sres.ok) throw new Error(t("Видео пока недоступно", "Video unavailable"));
-        const sdata: { streams: { url: string }[]; translation?: string } = await sres.json();
-        const url = sdata.streams?.[0]?.url || "";
+        const sdata: {
+          streams: { url: string }[];
+          translation?: string;
+          streamUrl?: string;
+          mirrors?: { source: string; url: string; latencyMs: number; translation?: string }[];
+        } = await sres.json();
+        const mirrorList =
+          Array.isArray(sdata.mirrors) && sdata.mirrors.length
+            ? sdata.mirrors
+            : sdata.streams?.[0]?.url
+              ? [{ source: "primary", url: sdata.streams[0].url, latencyMs: 0, translation: sdata.translation }]
+              : [];
+        const url = sdata.streamUrl || mirrorList[0]?.url || "";
         if (!url) throw new Error(t("Видео пока недоступно", "Video unavailable"));
         if (!cancelled) {
+          setMirrors(mirrorList);
+          setMirrorIdx(0);
           setStreamUrl(url);
           if (!hasExplicitTr && sdata.translation) {
             setFilm((prev) =>
@@ -713,6 +728,15 @@ export function WatchPartyRoom({
             onPlay={() => setPlaying(true)}
             onPause={() => {
               if (!resumeAfterSeekRef.current) setPlaying(false);
+            }}
+            onError={() => {
+              if (mirrorIdx + 1 < mirrors.length) {
+                const nextIdx = mirrorIdx + 1;
+                setMirrorIdx(nextIdx);
+                setStreamUrl(mirrors[nextIdx].url);
+              } else {
+                setStreamError(t("Все зеркала недоступны", "All mirrors unavailable"));
+              }
             }}
           />
         ) : (

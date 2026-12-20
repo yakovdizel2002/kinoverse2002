@@ -15,13 +15,22 @@ type ChatMsg = {
 };
 
 type ReviewPost = {
+  id?: string;
   film: string;
   body: string;
-  rating?: number;
+  rating?: number | null;
   updated_at: string;
   wc_profiles: { name: string; username?: string; photo?: string };
-  own: boolean;
+  own?: boolean;
+  guest?: boolean;
 };
+
+function partyApiBase() {
+  if (typeof window === "undefined") return "/player-api/api/party";
+  return ["localhost", "127.0.0.1"].includes(window.location.hostname)
+    ? "http://127.0.0.1:8000/api/party"
+    : "/player-api/api/party";
+}
 
 function globalChatWsUrl(clientId: string, name: string, username?: string) {
   if (typeof window === "undefined") return "";
@@ -49,6 +58,11 @@ function getGuestClientId() {
   }
 }
 
+function displayHandle(profile?: { name: string; username?: string }, fallback = "Гость") {
+  if (profile?.username) return "@" + profile.username.replace(/^@+/, "");
+  return profile?.name || fallback;
+}
+
 export function HomeSidebar({
   account,
   films,
@@ -67,6 +81,7 @@ export function HomeSidebar({
   const [text, setText] = useState("");
   const [connected, setConnected] = useState(false);
   const [reviews, setReviews] = useState<ReviewPost[]>([]);
+  const [expanded, setExpanded] = useState<Record<string, boolean>>({});
   const wsRef = useRef<WebSocket | null>(null);
   const listRef = useRef<HTMLDivElement>(null);
   const clientId = useMemo(() => getGuestClientId(), []);
@@ -129,16 +144,25 @@ export function HomeSidebar({
     }
   }, [messages]);
 
-  // Fresh ratings/reviews table (smaller block under global chat)
+  // Fresh ratings & reviews table (Supabase + guest reviews)
   useEffect(() => {
     let cancelled = false;
-    api<{ posts: ReviewPost[] }>("feed", { mine: false })
-      .then((res) => {
-        if (!cancelled) setReviews((res.posts || []).slice(0, 10));
-      })
-      .catch(() => {
-        // Ignore transient errors.
-      });
+    Promise.all([
+      api<{ posts: ReviewPost[] }>("feed", { mine: false }).catch(() => ({ posts: [] })),
+      fetch(`${partyApiBase()}/reviews`)
+        .then((r) => (r.ok ? r.json() : { reviews: [] }))
+        .catch(() => ({ reviews: [] })),
+    ]).then(([supa, guest]) => {
+      if (cancelled) return;
+      const merged = [
+        ...(Array.isArray(supa.posts) ? supa.posts : []),
+        ...(Array.isArray(guest.reviews) ? guest.reviews : []),
+      ].sort(
+        (a, b) =>
+          new Date(b.updated_at).getTime() - new Date(a.updated_at).getTime(),
+      );
+      setReviews(merged.slice(0, 12));
+    });
     return () => {
       cancelled = true;
     };
@@ -218,23 +242,52 @@ export function HomeSidebar({
             <p className="sideEmpty">{t("Пока нет оценок", "No ratings yet")}</p>
           ) : (
             reviews.map((r, i) => {
+              const rowKey = r.id || `${r.film}-${r.updated_at}-${i}`;
               const film = films.find((f) => f[0] === r.film);
+              const body = (r.body || "").trim();
+              const isLong = body.length > 90;
+              const isOpen = Boolean(expanded[rowKey]);
               return (
-                <button
-                  type="button"
-                  key={`${r.film}-${r.updated_at}-${i}`}
-                  className="sideRow"
-                  onClick={() => film && open(film)}
-                  disabled={!film}
-                >
-                  <span className="sideRowTitle">
+                <div key={rowKey} className="sideReviewItem">
+                  <div className="sideReviewTop">
+                    <b className="sideReviewUser">
+                      {displayHandle(r.wc_profiles, t("Гость", "Guest"))}
+                    </b>
+                    {r.rating ? (
+                      <span className="sideRowScore">{r.rating}/10</span>
+                    ) : (
+                      <span className="sideRowScore guest">{t("Гость", "Guest")}</span>
+                    )}
+                  </div>
+                  <button
+                    type="button"
+                    className="sideFilmBtn"
+                    onClick={() => film && open(film)}
+                    disabled={!film}
+                  >
                     {film ? film[1] : `TMDB ${r.film}`}
-                    <small>{r.wc_profiles?.name || t("Зритель", "Viewer")}</small>
-                  </span>
-                  <span className="sideRowScore">
-                    {r.rating ? `${r.rating}/10` : "—"}
-                  </span>
-                </button>
+                  </button>
+                  {body && (
+                    <>
+                      <p className={`sideReviewText ${isLong && !isOpen ? "clamped" : ""}`}>
+                        {body}
+                      </p>
+                      {isLong && (
+                        <button
+                          type="button"
+                          className="sideExpandBtn"
+                          onClick={() =>
+                            setExpanded((prev) => ({ ...prev, [rowKey]: !isOpen }))
+                          }
+                        >
+                          {isOpen
+                            ? t("Свернуть", "Collapse")
+                            : t("Развернуть", "Show more")}
+                        </button>
+                      )}
+                    </>
+                  )}
+                </div>
               );
             })
           )}
@@ -247,30 +300,44 @@ export function HomeSidebar({
 export function FilmReviews({
   filmId,
   aliasId,
+  account,
   t,
   en,
   revision,
 }: {
   filmId: string;
   aliasId?: string;
+  account?: Account | null;
   t: (ru: string, en: string) => string;
   en: boolean;
   revision: number;
 }) {
   const [posts, setPosts] = useState<ReviewPost[]>([]);
   const [loading, setLoading] = useState(true);
+  const [guestText, setGuestText] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [msg, setMsg] = useState("");
+  const [localBump, setLocalBump] = useState(0);
 
   useEffect(() => {
     let cancelled = false;
     setLoading(true);
-    api<{ posts: ReviewPost[] }>("feed", { mine: false })
-      .then((res) => {
+    const targets = new Set([filmId, aliasId].filter(Boolean));
+    Promise.all([
+      api<{ posts: ReviewPost[] }>("feed", { mine: false }).catch(() => ({ posts: [] })),
+      fetch(`${partyApiBase()}/reviews?film=${encodeURIComponent(filmId)}`)
+        .then((r) => (r.ok ? r.json() : { reviews: [] }))
+        .catch(() => ({ reviews: [] })),
+    ])
+      .then(([supa, guest]) => {
         if (cancelled) return;
-        const targets = new Set([filmId, aliasId].filter(Boolean));
-        setPosts((res.posts || []).filter((p) => targets.has(p.film) && p.body));
-      })
-      .catch(() => {
-        if (!cancelled) setPosts([]);
+        const supaFiltered = (supa.posts || []).filter((p) => targets.has(p.film) && p.body);
+        const guestFiltered = Array.isArray(guest.reviews) ? guest.reviews : [];
+        const merged = [...supaFiltered, ...guestFiltered].sort(
+          (a, b) =>
+            new Date(b.updated_at).getTime() - new Date(a.updated_at).getTime(),
+        );
+        setPosts(merged);
       })
       .finally(() => {
         if (!cancelled) setLoading(false);
@@ -278,7 +345,30 @@ export function FilmReviews({
     return () => {
       cancelled = true;
     };
-  }, [filmId, aliasId, revision]);
+  }, [filmId, aliasId, revision, localBump]);
+
+  async function submitGuestReview(e: React.FormEvent) {
+    e.preventDefault();
+    const trimmed = guestText.trim();
+    if (!trimmed) return;
+    setBusy(true);
+    setMsg("");
+    try {
+      const res = await fetch(`${partyApiBase()}/reviews`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ film: filmId, body: trimmed }),
+      });
+      if (!res.ok) throw new Error(t("Не удалось отправить", "Failed to post"));
+      setGuestText("");
+      setLocalBump((x) => x + 1);
+      window.dispatchEvent(new Event("wc-scores"));
+    } catch (err) {
+      setMsg(err instanceof Error ? err.message : t("Ошибка отправки", "Error"));
+    } finally {
+      setBusy(false);
+    }
+  }
 
   return (
     <div className="filmReviews">
@@ -286,16 +376,34 @@ export function FilmReviews({
         {t("Рецензии зрителей", "Viewer reviews")}
         {posts.length ? ` · ${posts.length}` : ""}
       </strong>
+
+      {!account && (
+        <form className="guestReviewForm" onSubmit={submitGuestReview}>
+          <textarea
+            maxLength={3000}
+            placeholder={t(
+              "Оставить рецензию как Гость (без оценки)…",
+              "Write a review as Guest (no rating)…",
+            )}
+            value={guestText}
+            onChange={(e) => setGuestText(e.target.value)}
+          />
+          <button type="submit" className="wpBtn accent" disabled={busy || !guestText.trim()}>
+            {busy ? "…" : t("Опубликовать как Гость", "Post as Guest")}
+          </button>
+          {msg && <small className="authError">{msg}</small>}
+        </form>
+      )}
+
       {loading ? (
         <small>…</small>
       ) : posts.length === 0 ? (
         <small>{t("Пока нет рецензий. Стань первым!", "No reviews yet. Be the first!")}</small>
       ) : (
         posts.map((p, i) => (
-          <div className="filmReviewItem" key={`${p.updated_at}-${i}`}>
+          <div className="filmReviewItem" key={p.id || `${p.updated_at}-${i}`}>
             <div className="filmReviewHead">
-              <b>{p.wc_profiles?.name || t("Зритель", "Viewer")}</b>
-              {p.wc_profiles?.username && <small>@{p.wc_profiles.username}</small>}
+              <b>{displayHandle(p.wc_profiles, t("Гость", "Guest"))}</b>
               {p.rating ? <span className="filmReviewRate">★ {p.rating}/10</span> : null}
             </div>
             <p>{p.body}</p>

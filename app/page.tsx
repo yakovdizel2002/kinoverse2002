@@ -1185,6 +1185,7 @@ export default function App() {
                 <FilmReviews
                   filmId={movie[0]}
                   aliasId={aliases[movie[0]]}
+                  account={account}
                   t={t}
                   en={en}
                   revision={revision}

@@ -1314,3 +1314,85 @@ form small {
     height: 360px;
   }
 }
+
+/* === Fresh Ratings expandable cards & Guest review form === */
+.sideRatings {
+  max-height: 380px;
+}
+.sideReviewItem {
+  padding: 10px 14px;
+  border-bottom: 1px solid #222033;
+  display: grid;
+  gap: 4px;
+}
+.sideReviewItem:last-child {
+  border-bottom: none;
+}
+.sideReviewTop {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+.sideReviewUser {
+  font-size: 12px;
+  color: #c5adff;
+  font-weight: 700;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.sideRowScore.guest {
+  color: #b7b4cf;
+  background: #232132;
+}
+.sideFilmBtn {
+  background: transparent;
+  border: none;
+  padding: 0;
+  margin: 0;
+  text-align: left;
+  color: #fff;
+  font-size: 13px;
+  font-weight: 600;
+  cursor: pointer;
+}
+.sideFilmBtn:hover {
+  color: #cbb5ff;
+}
+.sideReviewText {
+  margin: 0;
+  font-size: 12px;
+  line-height: 1.4;
+  color: #c9c6df;
+  overflow-wrap: anywhere;
+  white-space: pre-wrap;
+}
+.sideReviewText.clamped {
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+}
+.sideExpandBtn {
+  justify-self: start;
+  background: transparent;
+  border: none;
+  padding: 0;
+  font-size: 11px;
+  font-weight: 700;
+  color: #a580ff;
+  cursor: pointer;
+}
+.guestReviewForm {
+  display: grid;
+  gap: 8px;
+  background: #1a1826;
+  border: 1px solid #2e2b42;
+  border-radius: 12px;
+  padding: 10px 12px;
+}
+.guestReviewForm textarea {
+  margin: 0;
+  height: 76px;
+}

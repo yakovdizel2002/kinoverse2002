@@ -116,7 +116,89 @@ _STREAM_CACHE_TTL = 1800
 _STREAM_CACHE_MAX = 300
 _stream_cache = {}
 _stream_cache_lock = threading.Lock()
+_source_stats = {}
+_source_stats_lock = threading.Lock()
+_EWMA_ALPHA = 0.3
+_DEFAULT_LATENCY_MS = 1200.0
+_ERROR_PENALTY_MS = 1500.0
+_CB_FAIL_THRESHOLD = 3
+_CB_OPEN_SEC = 30.0
 _video_client = None
+
+
+def _record_source_success(source_id, latency_ms):
+    with _source_stats_lock:
+        st = _source_stats.get(source_id) or {
+            "source": source_id,
+            "ewmaMs": _DEFAULT_LATENCY_MS,
+            "successes": 0,
+            "failures": 0,
+            "consecutiveFailures": 0,
+            "openUntil": 0.0,
+        }
+        if st["successes"] == 0 and st["failures"] == 0:
+            st["ewmaMs"] = round(latency_ms)
+        else:
+            st["ewmaMs"] = round(_EWMA_ALPHA * latency_ms + (1 - _EWMA_ALPHA) * st["ewmaMs"])
+        st["successes"] += 1
+        st["consecutiveFailures"] = 0
+        st["openUntil"] = 0.0
+        _source_stats[source_id] = st
+
+
+def _record_source_failure(source_id):
+    with _source_stats_lock:
+        st = _source_stats.get(source_id) or {
+            "source": source_id,
+            "ewmaMs": _DEFAULT_LATENCY_MS,
+            "successes": 0,
+            "failures": 0,
+            "consecutiveFailures": 0,
+            "openUntil": 0.0,
+        }
+        st["ewmaMs"] = round(
+            _EWMA_ALPHA * (st["ewmaMs"] + _ERROR_PENALTY_MS) + (1 - _EWMA_ALPHA) * st["ewmaMs"]
+        )
+        st["failures"] += 1
+        st["consecutiveFailures"] += 1
+        if st["consecutiveFailures"] >= _CB_FAIL_THRESHOLD:
+            st["openUntil"] = time.monotonic() + _CB_OPEN_SEC
+        _source_stats[source_id] = st
+
+
+def _rank_candidates(candidates):
+    now = time.monotonic()
+    with _source_stats_lock:
+        scored = []
+        for idx, cand in enumerate(candidates):
+            st = _source_stats.get(f"tr:{cand}")
+            if not st:
+                scored.append((0, _DEFAULT_LATENCY_MS + idx, cand))
+            elif st["openUntil"] > now:
+                scored.append((1, st["ewmaMs"] + idx, cand))
+            else:
+                scored.append((0, st["ewmaMs"], cand))
+    scored.sort(key=lambda item: (item[0], item[1]))
+    healthy = [cand for is_open, _, cand in scored if not is_open]
+    return healthy if healthy else [cand for _, _, cand in scored]
+
+
+@app.get("/api/sources/stats")
+def sources_stats():
+    now = time.monotonic()
+    with _source_stats_lock:
+        rows = []
+        for st in _source_stats.values():
+            rows.append({
+                "source": st["source"],
+                "ewmaMs": st["ewmaMs"],
+                "successes": st["successes"],
+                "failures": st["failures"],
+                "consecutiveFailures": st["consecutiveFailures"],
+                "circuit": "open" if st["openUntil"] > now else "closed",
+            })
+    rows.sort(key=lambda r: r["ewmaMs"])
+    return {"sources": rows}
 
 _duration_session = requests.Session()
 _duration_adapter = HTTPAdapter(pool_connections=16, pool_maxsize=32)
@@ -557,32 +639,93 @@ def title_stream(
                 candidates.append(t["id"])
 
         def try_candidate(cand):
-            if serial:
-                item = rezka.getStream(str(season), str(episode), translation=cand or None)
-            else:
-                item = rezka.getStream(translation=cand or None)
-            payload = stream_payload(item, serial, request)
-            payload["translation"] = cand
-            return payload
+            started = time.monotonic()
+            source_id = f"tr:{cand}"
+            try:
+                if serial:
+                    item = rezka.getStream(str(season), str(episode), translation=cand or None)
+                else:
+                    item = rezka.getStream(translation=cand or None)
+                payload = stream_payload(item, serial, request)
+                latency_ms = round((time.monotonic() - started) * 1000)
+                _record_source_success(source_id, latency_ms)
+                primary_url = payload["streams"][0]["url"]
+                quality = payload["streams"][0]["quality"]
+                stype = "hls" if ".m3u8" in primary_url.lower() else "mp4"
+                payload["translation"] = cand
+                payload["latencyMs"] = latency_ms
+                payload["streamUrl"] = primary_url
+                payload["mirrors"] = [{
+                    "source": source_id,
+                    "translation": cand,
+                    "url": primary_url,
+                    "latencyMs": latency_ms,
+                    "quality": quality,
+                    "type": stype,
+                }]
+                return payload
+            except Exception:
+                _record_source_failure(source_id)
+                raise
 
-        # Race top candidates concurrently when auto/fast mode is requested
+        # Race top EWMA-ranked candidates concurrently when auto/fast mode is requested.
+        # Immediately return the fastest healthy mirror and hydrate backup mirrors in background.
         if auto_mode and len(candidates) > 1:
-            race = candidates[:5]
+            race = _rank_candidates(candidates)[:5]
+            pool = ThreadPoolExecutor(max_workers=min(4, len(race)))
+            futures = {pool.submit(try_candidate, c): c for c in race}
+            winner_fut = None
+            winner = None
             last_error = None
-            with ThreadPoolExecutor(max_workers=min(4, len(race))) as pool:
-                futures = {pool.submit(try_candidate, c): c for c in race}
-                for fut in as_completed(futures):
+            for fut in as_completed(futures):
+                if winner is None:
                     try:
-                        result = fut.result()
-                        return save_stream_cache(result)
+                        winner = fut.result()
+                        winner_fut = fut
+                        save_stream_cache(winner)
+                        break
                     except (FetchFailed, HTTPException) as exc:
                         last_error = exc
                         continue
-            if isinstance(last_error, HTTPException):
-                raise last_error
-            if isinstance(last_error, FetchFailed):
-                raise last_error
-            raise HTTPException(404, "Полное видео не найдено")
+            if winner is None:
+                pool.shutdown(wait=False)
+                if isinstance(last_error, HTTPException):
+                    raise last_error
+                if isinstance(last_error, FetchFailed):
+                    raise last_error
+                raise HTTPException(404, "Полное видео не найдено")
+
+            other_futs = [f for f in futures if f is not winner_fut]
+
+            def hydrate_mirrors():
+                try:
+                    mirrors = list(winner.get("mirrors", []))
+                    seen = {m["url"] for m in mirrors}
+                    for f in as_completed(other_futs, timeout=6):
+                        try:
+                            res = f.result()
+                            for m in res.get("mirrors", []):
+                                if m["url"] not in seen:
+                                    seen.add(m["url"])
+                                    mirrors.append(m)
+                        except Exception:
+                            continue
+                    mirrors.sort(key=lambda m: m["latencyMs"])
+                    merged = {**winner, "mirrors": mirrors}
+                    if mirrors:
+                        merged["streamUrl"] = mirrors[0]["url"]
+                        merged["latencyMs"] = mirrors[0]["latencyMs"]
+                    save_stream_cache(merged)
+                except Exception:
+                    pass
+                finally:
+                    pool.shutdown(wait=False)
+
+            if other_futs:
+                threading.Thread(target=hydrate_mirrors, daemon=True).start()
+            else:
+                pool.shutdown(wait=False)
+            return winner
 
         # Strict requested translation for series
         if serial and req_translation:

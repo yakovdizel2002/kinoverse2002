@@ -1,0 +1,40 @@
+services:
+  redis:
+    image: redis:7-alpine
+    restart: unless-stopped
+    ports:
+      - "6379:6379"
+
+  python-worker:
+    image: python:3.12-slim
+    working_dir: /app
+    volumes:
+      - ./python-worker:/app
+    command: >
+      sh -c "pip install -q -r requirements.txt && uvicorn main:app --host 0.0.0.0 --port 8010"
+    environment:
+      - YTDLP_CONCURRENCY=6
+      - YTDLP_TIMEOUT_SEC=6.0
+      - ENABLE_PLAYWRIGHT_FALLBACK=0
+    ports:
+      - "8010:8010"
+
+  node-gateway:
+    image: node:22-alpine
+    working_dir: /app
+    volumes:
+      - ./node-gateway:/app
+    command: >
+      sh -c "npm install --omit=dev && node server.js"
+    environment:
+      - PORT=4000
+      - REDIS_URL=redis://redis:6379
+      - PYTHON_WORKER_URL=http://python-worker:8010
+      - SOURCE_TIMEOUT_MS=2500
+      - CACHE_TTL_SEC=600
+      - ALLOW_OPTIONAL_PROXY=0
+    depends_on:
+      - redis
+      - python-worker
+    ports:
+      - "4000:4000"

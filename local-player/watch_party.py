@@ -480,3 +480,73 @@ async def global_chat_ws(
                 _global_clients.pop(cid, None)
             online = len(_global_clients)
         await _broadcast_global({"type": "online", "online": online})
+
+
+# === Guest text reviews (no numeric rating; persisted to JSON) ===
+_GUEST_REVIEWS_FILE = os.getenv(
+    "WC_GUEST_REVIEWS_FILE",
+    os.path.join(os.path.dirname(os.path.abspath(__file__)), "guest_reviews.json"),
+)
+_MAX_GUEST_REVIEWS = 200
+_guest_reviews_lock = asyncio.Lock()
+
+
+def _load_guest_reviews() -> list[dict[str, Any]]:
+    try:
+        if os.path.exists(_GUEST_REVIEWS_FILE):
+            with open(_GUEST_REVIEWS_FILE, "r", encoding="utf-8") as fh:
+                data = json.load(fh)
+                if isinstance(data, list):
+                    return data[-_MAX_GUEST_REVIEWS:]
+    except Exception:
+        pass
+    return []
+
+
+def _save_guest_reviews(items: list[dict[str, Any]]) -> None:
+    try:
+        tmp = _GUEST_REVIEWS_FILE + ".tmp"
+        with open(tmp, "w", encoding="utf-8") as fh:
+            json.dump(items[-_MAX_GUEST_REVIEWS:], fh, ensure_ascii=False)
+        os.replace(tmp, _GUEST_REVIEWS_FILE)
+    except Exception:
+        pass
+
+
+_guest_reviews: list[dict[str, Any]] = _load_guest_reviews()
+
+
+class GuestReviewBody(BaseModel):
+    film: str = Field(min_length=1, max_length=32)
+    body: str = Field(min_length=1, max_length=3000)
+
+
+@router.get("/reviews")
+async def get_guest_reviews(film: str = Query(default="", max_length=32)):
+    async with _guest_reviews_lock:
+        rows = list(reversed(_guest_reviews))
+    if film:
+        rows = [r for r in rows if r.get("film") == film]
+    return {"reviews": rows[:50]}
+
+
+@router.post("/reviews")
+async def add_guest_review(payload: GuestReviewBody):
+    text = payload.body.strip()
+    if not text:
+        raise HTTPException(400, "Напиши текст рецензии")
+    item = {
+        "id": secrets.token_hex(6),
+        "film": payload.film.strip(),
+        "body": text,
+        "rating": None,
+        "updated_at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
+        "wc_profiles": {"name": "Гость", "username": "guest"},
+        "guest": True,
+    }
+    async with _guest_reviews_lock:
+        _guest_reviews.append(item)
+        if len(_guest_reviews) > _MAX_GUEST_REVIEWS:
+            del _guest_reviews[:-_MAX_GUEST_REVIEWS]
+        _save_guest_reviews(_guest_reviews)
+    return {"ok": True, "review": item}
