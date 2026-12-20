@@ -113,6 +113,218 @@ const allowed = [
   "0327056",
   "0377471",
 ];
+const TG_BOT_ID = "9142374738";
+const EMAIL_RE = /^[^@\s]+@[^@\s]+\.[^@\s]+$/;
+const USERNAME_RE = /^[a-zA-Z0-9_]{3,32}$/;
+const FILM_RE = /^([0-9]{7,9}|[mt][1-9][0-9]{0,8})$/;
+const SESSION_TTL_MS = 30 * 24 * 3600 * 1000;
+
+const toHex = (buf) =>
+  Array.from(new Uint8Array(buf), (b) => b.toString(16).padStart(2, "0")).join("");
+
+const timingSafeEqual = (a, b) => {
+  if (a.length !== b.length) return false;
+  let diff = 0;
+  for (let i = 0; i < a.length; i++) diff |= a.charCodeAt(i) ^ b.charCodeAt(i);
+  return diff === 0;
+};
+
+async function sha256Hex(value) {
+  const digest = await crypto.subtle.digest(
+    "SHA-256",
+    new TextEncoder().encode(value),
+  );
+  return toHex(digest);
+}
+
+async function hashPassword(password) {
+  const salt = crypto.getRandomValues(new Uint8Array(16));
+  const keyMaterial = await crypto.subtle.importKey(
+    "raw",
+    new TextEncoder().encode(password),
+    "PBKDF2",
+    false,
+    ["deriveBits"],
+  );
+  const bits = await crypto.subtle.deriveBits(
+    { name: "PBKDF2", salt, iterations: 100000, hash: "SHA-256" },
+    keyMaterial,
+    256,
+  );
+  return `${toHex(salt)}$${toHex(bits)}`;
+}
+
+async function verifyPassword(password, stored) {
+  if (!stored || !stored.includes("$")) return false;
+  const [saltHex, expectedHex] = stored.split("$");
+  if (!saltHex || !expectedHex || saltHex.length % 2 !== 0) return false;
+  const salt = Uint8Array.from(saltHex.match(/../g), (x) => parseInt(x, 16));
+  const keyMaterial = await crypto.subtle.importKey(
+    "raw",
+    new TextEncoder().encode(password),
+    "PBKDF2",
+    false,
+    ["deriveBits"],
+  );
+  const bits = await crypto.subtle.deriveBits(
+    { name: "PBKDF2", salt, iterations: 100000, hash: "SHA-256" },
+    keyMaterial,
+    256,
+  );
+  return timingSafeEqual(toHex(bits), expectedHex);
+}
+
+function makeToken() {
+  const bytes = crypto.getRandomValues(new Uint8Array(32));
+  return toHex(bytes);
+}
+
+function normalizeUsername(v) {
+  return String(v || "").trim().replace(/^@+/, "").toLowerCase();
+}
+
+function publicUser(row) {
+  if (!row) return null;
+  return {
+    id: row.id,
+    name: row.name,
+    username: row.username || null,
+    photo: row.photo || null,
+    email: row.email || null,
+    telegramLinked: Boolean(row.telegram_id),
+    telegramId: row.telegram_id || null,
+  };
+}
+
+function cleanPhoto(photoUrl) {
+  return /^https:\/\/(?:[\w-]+\.)*(?:t\.me|telegram\.org|telegram-cdn\.org)\//i.test(
+    photoUrl || "",
+  )
+    ? photoUrl
+    : null;
+}
+
+async function verifyWidgetData(widget) {
+  const botToken = (Deno.env.get("TELEGRAM_BOT_TOKEN") || "").trim();
+  if (!botToken) throw new Error("widget_not_configured");
+  if (!widget || typeof widget !== "object" || !widget.hash) throw Error();
+  const age = Date.now() / 1000 - Number(widget.auth_date);
+  if (!Number.isFinite(age) || age < -30 || age > 3600) throw Error();
+  const allowedKeys = [
+    "auth_date",
+    "first_name",
+    "id",
+    "last_name",
+    "photo_url",
+    "username",
+  ];
+  const check = allowedKeys
+    .filter((k) => widget[k] !== undefined && widget[k] !== null && String(widget[k]) !== "")
+    .map((k) => `${k}=${widget[k]}`)
+    .join("\n");
+  const secretKeyBytes = await crypto.subtle.digest(
+    "SHA-256",
+    new TextEncoder().encode(botToken),
+  );
+  const hmacKey = await crypto.subtle.importKey(
+    "raw",
+    secretKeyBytes,
+    { name: "HMAC", hash: "SHA-256" },
+    false,
+    ["sign"],
+  );
+  const sig = await crypto.subtle.sign(
+    "HMAC",
+    hmacKey,
+    new TextEncoder().encode(check),
+  );
+  if (!timingSafeEqual(toHex(sig), String(widget.hash).toLowerCase())) throw Error();
+  const tgId = Number(widget.id);
+  const firstName = String(widget.first_name || "").trim();
+  if (!Number.isSafeInteger(tgId) || !firstName) throw Error();
+  const lastName = String(widget.last_name || "").trim();
+  return {
+    id: tgId,
+    name: [firstName, lastName].filter(Boolean).join(" "),
+    username: String(widget.username || "").trim() || null,
+    photo: cleanPhoto(widget.photo_url),
+  };
+}
+
+async function createSession(db, userId) {
+  const token = makeToken();
+  const tokenHash = await sha256Hex(token);
+  const expiresAt = new Date(Date.now() + SESSION_TTL_MS).toISOString();
+  await db.from("wc_sessions").insert({
+    token_hash: tokenHash,
+    user_id: userId,
+    expires_at: expiresAt,
+  }).throwOnError();
+  return token;
+}
+
+async function userFromSession(db, token) {
+  if (!token || typeof token !== "string") return null;
+  const tokenHash = await sha256Hex(token);
+  const { data: session } = await db
+    .from("wc_sessions")
+    .select("user_id,expires_at")
+    .eq("token_hash", tokenHash)
+    .maybeSingle();
+  if (!session || new Date(session.expires_at).getTime() <= Date.now()) {
+    if (session) await db.from("wc_sessions").delete().eq("token_hash", tokenHash);
+    return null;
+  }
+  const { data: profile } = await db
+    .from("wc_profiles")
+    .select("*")
+    .eq("id", session.user_id)
+    .maybeSingle();
+  return profile || null;
+}
+
+async function userRatings(db, userId) {
+  const { data: rows } = await db
+    .from("wc_reviews")
+    .select("film,rating,body,updated_at")
+    .eq("author", userId)
+    .throwOnError();
+  const out = {};
+  for (const r of rows || []) {
+    out[r.film] = {
+      ...(r.rating != null ? { rating: r.rating } : {}),
+      ...(r.body != null ? { review: r.body } : {}),
+      updatedAt: r.updated_at,
+    };
+  }
+  return out;
+}
+
+async function pickUniqueUsername(db, desired, excludeId = null) {
+  const base = normalizeUsername(desired);
+  if (!base || !USERNAME_RE.test(base)) return null;
+  let candidate = base;
+  for (let i = 0; i < 100; i++) {
+    const { data: existing } = await db
+      .from("wc_profiles")
+      .select("id")
+      .ilike("username", candidate)
+      .maybeSingle();
+    if (!existing || (excludeId !== null && existing.id === excludeId)) {
+      return candidate;
+    }
+    const suffix = `_${i + 1}`;
+    candidate = base.slice(0, 32 - suffix.length) + suffix;
+  }
+  return null;
+}
+
+async function extractTg(data) {
+  if (data.initData) return await identify(data.initData);
+  if (data.widgetData) return await verifyWidgetData(data.widgetData);
+  throw Error();
+}
+
 const key = Uint8Array.from(
   "e7bf03a2fa4602af4580703d88dda5bb59f32ed8b02a56c187fe7d34caed242d".match(
     /../g,
@@ -161,50 +373,292 @@ Deno.serve(async (req) => {
   const cors = {
     "Access-Control-Allow-Origin": "*",
     "Access-Control-Allow-Methods": "POST, OPTIONS",
-    "Access-Control-Allow-Headers": "content-type",
+    "Access-Control-Allow-Headers": "content-type, authorization",
     "Cache-Control": "no-store",
   };
   if (req.method === "OPTIONS") return new Response(null, { headers: cors });
-  const fail = (status) =>
-    Response.json({ error: status }, { status, headers: cors });
+  const fail = (status, detail) =>
+    Response.json(
+      detail ? { error: status, detail } : { error: status },
+      { status, headers: cors },
+    );
   if (req.method !== "POST") return fail(405);
-  let data, me;
+  let data;
   try {
     data = await req.json();
-    me =
-      (data.action === "feed" || data.action === "scores") &&
-      !data.mine &&
-      !data.initData
-        ? null
-        : await identify(data.initData);
   } catch {
-    return fail(401);
+    return fail(400, "Некорректный JSON");
   }
+  const authHeader = req.headers.get("authorization") || "";
+  const sessionToken = authHeader.startsWith("Bearer ")
+    ? authHeader.slice(7).trim()
+    : typeof data.sessionToken === "string"
+      ? data.sessionToken.trim()
+      : "";
+  const hasTelegramWidget = Boolean((Deno.env.get("TELEGRAM_BOT_TOKEN") || "").trim());
+
   const db = createClient(
     Deno.env.get("SUPABASE_URL"),
     Deno.env.get("SUPABASE_SERVICE_ROLE_KEY"),
     { auth: { persistSession: false } },
   );
+
   try {
     if (data.action === "scores") {
       const { data: scores } = await db.rpc("wc_scores").throwOnError();
       return Response.json({ scores }, { headers: cors });
     }
-    data.film = aliases.get(data.film) ?? data.film;
-    if (data.action === "login")
-      await db.from("wc_profiles").upsert(me).throwOnError();
-    else if (data.action === "publish") {
+
+    if (data.action === "register") {
+      const email = String(data.email || "").trim().toLowerCase();
+      const username = normalizeUsername(data.username);
+      const password = String(data.password || "");
+      const displayName = String(data.name || "").trim() || username;
+      if (!EMAIL_RE.test(email)) return fail(400, "Укажи корректный email");
+      if (!USERNAME_RE.test(username)) {
+        return fail(400, "Логин: 3–32 символа (латинские буквы, цифры или _)");
+      }
+      if (password.length < 6 || password.length > 128) {
+        return fail(400, "Пароль должен быть от 6 символов");
+      }
+      const { data: emailDup } = await db
+        .from("wc_profiles")
+        .select("id")
+        .ilike("email", email)
+        .maybeSingle();
+      if (emailDup) return fail(409, "Аккаунт с таким email уже существует");
+      const { data: userDup } = await db
+        .from("wc_profiles")
+        .select("id")
+        .ilike("username", username)
+        .maybeSingle();
+      if (userDup) return fail(409, "Этот @логин уже занят");
+      const { data: newId } = await db.rpc("wc_next_email_user_id").throwOnError();
+      const passwordHash = await hashPassword(password);
+      const now = new Date().toISOString();
+      const { data: created } = await db
+        .from("wc_profiles")
+        .insert({
+          id: newId,
+          email,
+          password_hash: passwordHash,
+          name: displayName,
+          username,
+          created_at: now,
+          updated_at: now,
+        })
+        .select("*")
+        .single()
+        .throwOnError();
+      const token = await createSession(db, created.id);
+      return Response.json(
+        { me: publicUser(created), sessionToken: token, ratings: {}, hasTelegramWidget },
+        { headers: cors },
+      );
+    }
+
+    if (data.action === "login_email") {
+      const rawLogin = String(data.login || "").trim();
+      const password = String(data.password || "");
+      if (!rawLogin || !password) return fail(400, "Введи логин и пароль");
+      const isEmail = rawLogin.includes("@") && rawLogin.split("@")[1]?.includes(".");
+      const { data: user } = isEmail
+        ? await db.from("wc_profiles").select("*").ilike("email", rawLogin.toLowerCase()).maybeSingle()
+        : await db.from("wc_profiles").select("*").ilike("username", normalizeUsername(rawLogin)).maybeSingle();
+      if (!user || !(await verifyPassword(password, user.password_hash))) {
+        return fail(401, "Неверный логин или пароль");
+      }
+      const token = await createSession(db, user.id);
+      const ratings = await userRatings(db, user.id);
+      return Response.json(
+        { me: publicUser(user), sessionToken: token, ratings, hasTelegramWidget },
+        { headers: cors },
+      );
+    }
+
+    if (data.action === "logout") {
+      if (sessionToken) {
+        const tokenHash = await sha256Hex(sessionToken);
+        await db.from("wc_sessions").delete().eq("token_hash", tokenHash);
+      }
+      return Response.json({ ok: true }, { headers: cors });
+    }
+
+    if (data.action === "telegram_login") {
+      let tg;
+      try {
+        tg = await extractTg(data);
+      } catch (err) {
+        if (err?.message === "widget_not_configured") {
+          return fail(503, "Добавь TELEGRAM_BOT_TOKEN в Secrets функции wc-community");
+        }
+        return fail(401, "Не удалось проверить подпись Telegram");
+      }
+      const { data: existing } = await db
+        .from("wc_profiles")
+        .select("*")
+        .eq("telegram_id", tg.id)
+        .maybeSingle();
+      const now = new Date().toISOString();
+      let profile;
+      if (existing) {
+        const nextUsername =
+          (await pickUniqueUsername(db, tg.username, existing.id)) || existing.username;
+        const { data: updated } = await db
+          .from("wc_profiles")
+          .update({
+            name: tg.name,
+            username: nextUsername,
+            photo: tg.photo,
+            updated_at: now,
+          })
+          .eq("id", existing.id)
+          .select("*")
+          .single()
+          .throwOnError();
+        profile = updated;
+      } else {
+        const nextUsername = await pickUniqueUsername(db, tg.username);
+        const { data: created } = await db
+          .from("wc_profiles")
+          .upsert({
+            id: tg.id,
+            telegram_id: tg.id,
+            name: tg.name,
+            username: nextUsername,
+            photo: tg.photo,
+            created_at: now,
+            updated_at: now,
+          })
+          .select("*")
+          .single()
+          .throwOnError();
+        profile = created;
+      }
+      const token = await createSession(db, profile.id);
+      const ratings = await userRatings(db, profile.id);
+      return Response.json(
+        { me: publicUser(profile), sessionToken: token, ratings, hasTelegramWidget },
+        { headers: cors },
+      );
+    }
+
+    // Resolve current user from sessionToken OR Telegram initData
+    let meRow = await userFromSession(db, sessionToken);
+    let me = publicUser(meRow);
+    if (!me && data.initData) {
+      try {
+        const tg = await identify(data.initData);
+        const { data: existing } = await db
+          .from("wc_profiles")
+          .select("*")
+          .eq("telegram_id", tg.id)
+          .maybeSingle();
+        if (existing) {
+          meRow = existing;
+          me = publicUser(existing);
+        } else {
+          me = { ...tg, telegramLinked: true, telegramId: tg.id };
+        }
+      } catch {
+        if (data.action !== "feed") return fail(401, "Не удалось проверить подпись Telegram");
+      }
+    }
+
+    if (data.action === "me") {
+      if (!me) {
+        return Response.json({ me: null, ratings: {}, hasTelegramWidget }, { headers: cors });
+      }
+      const ratings = await userRatings(db, me.id);
+      return Response.json({ me, ratings, hasTelegramWidget }, { headers: cors });
+    }
+
+    if (data.action === "link_telegram") {
+      if (!meRow) return fail(401, "Сначала войди в аккаунт");
+      let tg;
+      try {
+        tg = await extractTg(data);
+      } catch (err) {
+        if (err?.message === "widget_not_configured") {
+          return fail(503, "Добавь TELEGRAM_BOT_TOKEN в Secrets функции wc-community");
+        }
+        return fail(401, "Не удалось проверить подпись Telegram");
+      }
+      const { data: linked } = await db
+        .rpc("wc_link_telegram", {
+          p_current_id: meRow.id,
+          p_tg_id: tg.id,
+          p_name: tg.name,
+          p_username: tg.username,
+          p_photo: tg.photo,
+        })
+        .throwOnError();
+      const ratings = await userRatings(db, linked.id);
+      return Response.json(
+        { me: publicUser(linked), ratings, hasTelegramWidget },
+        { headers: cors },
+      );
+    }
+
+    if (data.action === "login") {
+      if (!me) return fail(401);
+      if (me.telegramLinked && !meRow) {
+        await db.from("wc_profiles").upsert({
+          id: me.id,
+          telegram_id: me.id,
+          name: me.name,
+          username: me.username,
+          photo: me.photo,
+        }).throwOnError();
+      }
+    } else if (data.action === "rate") {
+      if (!me) return fail(401, "Необходим вход");
+      const film = aliases.get(data.film) ?? data.film;
+      if (typeof film !== "string" || (!allowed.includes(film) && !FILM_RE.test(film))) {
+        return fail(400, "Некорректный ID фильма");
+      }
+      const { data: existing } = await db
+        .from("wc_reviews")
+        .select("rating,body")
+        .eq("author", me.id)
+        .eq("film", film)
+        .maybeSingle();
+      let nextRating = existing?.rating ?? null;
+      if (data.rating !== undefined) {
+        if (data.rating === null || data.rating === 0) nextRating = null;
+        else if (Number.isInteger(data.rating) && data.rating >= 1 && data.rating <= 10) nextRating = data.rating;
+        else return fail(400, "Оценка от 1 до 10");
+      }
+      let nextBody = existing?.body ?? null;
+      if (data.body !== undefined) {
+        const trimmed = typeof data.body === "string" ? data.body.trim() : "";
+        if (trimmed.length > 3000) return fail(400, "Слишком длинный текст");
+        nextBody = trimmed || null;
+      }
+      if (nextRating === null && nextBody === null) {
+        await db.from("wc_reviews").delete().eq("author", me.id).eq("film", film).throwOnError();
+      } else {
+        await db.from("wc_reviews").upsert({
+          author: me.id,
+          film,
+          rating: nextRating,
+          body: nextBody,
+          updated_at: new Date().toISOString(),
+        }).throwOnError();
+      }
+      const ratings = await userRatings(db, me.id);
+      return Response.json({ ok: true, ratings }, { headers: cors });
+    } else if (data.action === "publish") {
+      if (!me) return fail(401, "Необходим вход");
+      data.film = aliases.get(data.film) ?? data.film;
       if (
         typeof data.film !== "string" ||
-        (!allowed.includes(data.film) &&
-          !/^[mt][1-9][0-9]{0,8}$/.test(data.film)) ||
+        (!allowed.includes(data.film) && !FILM_RE.test(data.film)) ||
         typeof data.body !== "string" ||
         !data.body.trim() ||
         data.body.length > 3000 ||
         (data.rating != null &&
-          (!Number.isInteger(data.rating) ||
-            data.rating < 1 ||
-            data.rating > 10))
+          (!Number.isInteger(data.rating) || data.rating < 1 || data.rating > 10))
       )
         return fail(400);
       await db
@@ -218,6 +672,8 @@ Deno.serve(async (req) => {
         })
         .throwOnError();
     } else if (data.action === "remove") {
+      if (!me) return fail(401);
+      data.film = aliases.get(data.film) ?? data.film;
       await db
         .from("wc_reviews")
         .delete()
@@ -225,11 +681,14 @@ Deno.serve(async (req) => {
         .eq("film", data.film)
         .throwOnError();
     } else if (data.action !== "feed") return fail(400);
+
+    if (data.mine && !me) return fail(401);
     let q = db
       .from("wc_reviews")
       .select(
         "author,film,body,rating,updated_at,wc_profiles(name,username,photo)",
       )
+      .not("body", "is", null)
       .order("updated_at", { ascending: false })
       .limit(40);
     if (data.mine) q = q.eq("author", me.id);
@@ -238,6 +697,7 @@ Deno.serve(async (req) => {
     return Response.json(
       {
         me,
+        hasTelegramWidget,
         posts: rows.map(({ author, ...r }) => ({
           ...r,
           own: author === me?.id,
@@ -245,7 +705,8 @@ Deno.serve(async (req) => {
       },
       { headers: cors },
     );
-  } catch {
+  } catch (err) {
+    console.error("wc-community error:", err);
     return fail(503);
   }
 });
