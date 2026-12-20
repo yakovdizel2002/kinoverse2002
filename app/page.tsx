@@ -587,7 +587,7 @@ export default function App() {
                     <AuthPanel
                       t={t}
                       hasTelegramWidget={hasTelegramWidget}
-                      onSuccess={(u, r) => setAuth(u, r)}
+                      onSuccess={(u, r, token) => setAuth(u, r, token)}
                     />
                   </>
                 )}
@@ -1010,7 +1010,7 @@ export default function App() {
                           "Saved to your profile",
                         )}
                       </small>
-                      {account && isMiniApp() && (
+                      {account && (
                         <Publish
                           film={movie}
                           t={t}

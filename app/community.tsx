@@ -36,11 +36,24 @@ declare global {
     __wcOnTgAuth?: (user: Record<string, unknown>) => void;
   }
 }
-const authBase =
-  typeof window !== "undefined" &&
-  ["localhost", "127.0.0.1"].includes(window.location.hostname)
-    ? "http://127.0.0.1:8000/api/auth"
-    : "/player-api/api/auth";
+const SESSION_KEY = "wc_session_token";
+
+function getSessionToken(): string {
+  try {
+    return localStorage.getItem(SESSION_KEY) || "";
+  } catch {
+    return "";
+  }
+}
+
+function setSessionToken(token: string) {
+  try {
+    if (token) localStorage.setItem(SESSION_KEY, token);
+    else localStorage.removeItem(SESSION_KEY);
+  } catch {
+    // Ignore storage errors.
+  }
+}
 
 export function isMiniApp() {
   return (
@@ -52,14 +65,25 @@ export function isMiniApp() {
   );
 }
 
-async function authFetch<T>(
-  path: string,
-  options: RequestInit = {},
+async function api<T = { me: Account; posts: Post[]; ratings?: ServerRatings; sessionToken?: string; hasTelegramWidget?: boolean }>(
+  action: string,
+  params: object = {},
 ): Promise<T> {
-  const res = await fetch(authBase + path, {
-    credentials: "include",
-    headers: { "Content-Type": "application/json", ...(options.headers || {}) },
-    ...options,
+  const sessionToken = getSessionToken();
+  const res = await fetch(communityURL, {
+    method: "POST",
+    redirect: "error",
+    signal: AbortSignal.timeout(12000),
+    headers: {
+      "Content-Type": "application/json",
+      ...(sessionToken ? { Authorization: "Bearer " + sessionToken } : {}),
+    },
+    body: JSON.stringify({
+      ...params,
+      action,
+      sessionToken: sessionToken || undefined,
+      initData: window.Telegram?.WebApp.initData,
+    }),
   });
   const data = await res.json().catch(() => ({}));
   if (!res.ok) {
@@ -70,24 +94,6 @@ async function authFetch<T>(
   return data as T;
 }
 
-async function api(
-  action: string,
-  params: object = {},
-): Promise<{ me: Account; posts: Post[] }> {
-  const res = await fetch(communityURL, {
-    method: "POST",
-    redirect: "error",
-    signal: AbortSignal.timeout(12000),
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({
-      ...params,
-      action,
-      initData: window.Telegram?.WebApp.initData,
-    }),
-  });
-  if (!res.ok) throw Error();
-  return res.json();
-}
 export function useAccount() {
   const [account, set] = useState<Account | null>(null);
   const [ratings, setRatings] = useState<ServerRatings>({});
@@ -95,10 +101,14 @@ export function useAccount() {
   const [failed, error] = useState(false);
 
   const setAuth = useCallback(
-    (user: Account | null, nextRatings?: ServerRatings) => {
+    (user: Account | null, nextRatings?: ServerRatings, token?: string) => {
+      if (token !== undefined) setSessionToken(token);
       set(user);
       if (nextRatings) setRatings(nextRatings);
-      if (!user) setRatings({});
+      if (!user) {
+        setRatings({});
+        setSessionToken("");
+      }
       error(false);
     },
     [],
@@ -107,15 +117,13 @@ export function useAccount() {
   const saveRating = useCallback(
     async (filmId: string, rating?: number, review?: string) => {
       try {
-        const res = await authFetch<{ ratings: ServerRatings }>("/rate", {
-          method: "POST",
-          body: JSON.stringify({
-            film: filmId,
-            rating: rating === undefined ? null : rating,
-            body: review === undefined ? null : review,
-          }),
+        const res = await api<{ ratings: ServerRatings }>("rate", {
+          film: filmId,
+          rating: rating === undefined ? undefined : rating,
+          body: review === undefined ? undefined : review,
         });
         setRatings(res.ratings || {});
+        window.dispatchEvent(new Event("wc-scores"));
       } catch {
         // Keep local copy even if offline.
       }
@@ -125,7 +133,7 @@ export function useAccount() {
 
   const logout = useCallback(async () => {
     try {
-      await authFetch("/logout", { method: "POST" });
+      await api("logout");
     } catch {
       // Ignore network failure on logout.
     }
@@ -142,21 +150,18 @@ export function useAccount() {
         return;
       }
       try {
-        const res = await authFetch<{
-          user: Account;
+        const res = await api<{
+          me: Account;
           ratings: ServerRatings;
-        }>("/telegram", {
-          method: "POST",
-          body: JSON.stringify({ initData: tg.initData }),
-        });
-        if (active) setAuth(res.user, res.ratings || {});
-      } catch {
-        try {
-          const r = await api("login");
-          if (active) set(r.me);
-        } catch {
-          if (active) error(true);
+          sessionToken: string;
+          hasTelegramWidget?: boolean;
+        }>("telegram_login", { initData: tg.initData });
+        if (active) {
+          setHasWidget(Boolean(res.hasTelegramWidget));
+          setAuth(res.me, res.ratings || {}, res.sessionToken || "");
         }
+      } catch {
+        if (active) error(true);
       }
     };
 
@@ -169,16 +174,16 @@ export function useAccount() {
       document.head.appendChild(script);
     };
 
-    authFetch<{
-      user: Account | null;
+    api<{
+      me: Account | null;
       ratings: ServerRatings;
       hasTelegramWidget?: boolean;
-    }>("/me")
+    }>("me")
       .then((res) => {
         if (!active) return;
         setHasWidget(Boolean(res.hasTelegramWidget));
-        if (res.user) {
-          setAuth(res.user, res.ratings || {});
+        if (res.me) {
+          setAuth(res.me, res.ratings || {});
           return;
         }
         if (isMiniApp()) loadTgScriptAndLogin();
@@ -237,7 +242,7 @@ export function AuthPanel({
 }: {
   t: Text;
   hasTelegramWidget: boolean;
-  onSuccess: (user: Account, ratings: ServerRatings) => void;
+  onSuccess: (user: Account, ratings: ServerRatings, token?: string) => void;
 }) {
   const [mode, setMode] = useState<"login" | "register">("login");
   const [email, setEmail] = useState("");
@@ -255,28 +260,24 @@ export function AuthPanel({
     setMsg("");
     try {
       if (mode === "register") {
-        const res = await authFetch<{ user: Account; ratings: ServerRatings }>(
-          "/register",
-          {
-            method: "POST",
-            body: JSON.stringify({
-              email: email.trim(),
-              username: username.trim().replace(/^@+/, ""),
-              password,
-              name: name.trim(),
-            }),
-          },
-        );
-        onSuccess(res.user, res.ratings || {});
+        const res = await api<{
+          me: Account;
+          ratings: ServerRatings;
+          sessionToken: string;
+        }>("register", {
+          email: email.trim(),
+          username: username.trim().replace(/^@+/, ""),
+          password,
+          name: name.trim(),
+        });
+        onSuccess(res.me, res.ratings || {}, res.sessionToken || "");
       } else {
-        const res = await authFetch<{ user: Account; ratings: ServerRatings }>(
-          "/login",
-          {
-            method: "POST",
-            body: JSON.stringify({ login: loginValue.trim(), password }),
-          },
-        );
-        onSuccess(res.user, res.ratings || {});
+        const res = await api<{
+          me: Account;
+          ratings: ServerRatings;
+          sessionToken: string;
+        }>("login_email", { login: loginValue.trim(), password });
+        onSuccess(res.me, res.ratings || {}, res.sessionToken || "");
       }
     } catch (err) {
       setMsg(err instanceof Error ? err.message : t("Ошибка входа", "Sign-in error"));
@@ -289,11 +290,12 @@ export function AuthPanel({
     setBusy(true);
     setMsg("");
     try {
-      const res = await authFetch<{ user: Account; ratings: ServerRatings }>(
-        "/telegram",
-        { method: "POST", body: JSON.stringify({ widgetData: widgetUser }) },
-      );
-      onSuccess(res.user, res.ratings || {});
+      const res = await api<{
+        me: Account;
+        ratings: ServerRatings;
+        sessionToken: string;
+      }>("telegram_login", { widgetData: widgetUser });
+      onSuccess(res.me, res.ratings || {}, res.sessionToken || "");
     } catch (err) {
       setMsg(err instanceof Error ? err.message : t("Ошибка Telegram", "Telegram error"));
     } finally {
@@ -310,11 +312,12 @@ export function AuthPanel({
     setBusy(true);
     setMsg("");
     try {
-      const res = await authFetch<{ user: Account; ratings: ServerRatings }>(
-        "/telegram",
-        { method: "POST", body: JSON.stringify({ initData }) },
-      );
-      onSuccess(res.user, res.ratings || {});
+      const res = await api<{
+        me: Account;
+        ratings: ServerRatings;
+        sessionToken: string;
+      }>("telegram_login", { initData });
+      onSuccess(res.me, res.ratings || {}, res.sessionToken || "");
     } catch (err) {
       setMsg(err instanceof Error ? err.message : t("Ошибка Telegram", "Telegram error"));
     } finally {
@@ -467,11 +470,11 @@ export function LinkTelegram({
     setBusy(true);
     setMsg("");
     try {
-      const res = await authFetch<{ user: Account; ratings: ServerRatings }>(
-        "/link-telegram",
-        { method: "POST", body: JSON.stringify(body) },
+      const res = await api<{ me: Account; ratings: ServerRatings }>(
+        "link_telegram",
+        body,
       );
-      onLinked(res.user, res.ratings || {});
+      onLinked(res.me, res.ratings || {});
     } catch (err) {
       setMsg(err instanceof Error ? err.message : t("Не удалось привязать", "Link failed"));
     } finally {
