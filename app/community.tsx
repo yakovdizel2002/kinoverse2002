@@ -1,11 +1,20 @@
 import { communityURL } from "./endpoints";
 import { lookup, asFilm } from "./catalog";
 import { roles, knownFor } from "./cast";
-import { useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { Film, artwork } from "./data";
 import { credits, people } from "./cast";
 type Person = { name: string; username?: string; photo?: string };
-type Account = Person & { id: number };
+export type Account = Person & {
+  id: number;
+  email?: string | null;
+  telegramLinked?: boolean;
+  telegramId?: number | null;
+};
+export type ServerRatings = Record<
+  string,
+  { rating?: number; review?: string; updatedAt?: string }
+>;
 type Post = {
   film: string;
   body: string;
@@ -24,8 +33,43 @@ type Props = {
 declare global {
   interface Window {
     Telegram?: { WebApp: { initData: string; ready: () => void } };
+    __wcOnTgAuth?: (user: Record<string, unknown>) => void;
   }
 }
+const authBase =
+  typeof window !== "undefined" &&
+  ["localhost", "127.0.0.1"].includes(window.location.hostname)
+    ? "http://127.0.0.1:8000/api/auth"
+    : "/player-api/api/auth";
+
+export function isMiniApp() {
+  return (
+    typeof window !== "undefined" &&
+    Boolean(
+      window.Telegram?.WebApp.initData ||
+        location.hash.includes("tgWebAppData"),
+    )
+  );
+}
+
+async function authFetch<T>(
+  path: string,
+  options: RequestInit = {},
+): Promise<T> {
+  const res = await fetch(authBase + path, {
+    credentials: "include",
+    headers: { "Content-Type": "application/json", ...(options.headers || {}) },
+    ...options,
+  });
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) {
+    throw new Error(
+      typeof data?.detail === "string" ? data.detail : "Ошибка запроса",
+    );
+  }
+  return data as T;
+}
+
 async function api(
   action: string,
   params: object = {},
@@ -45,31 +89,436 @@ async function api(
   return res.json();
 }
 export function useAccount() {
-  const [account, set] = useState<Account | null>(null),
-    [failed, error] = useState(false);
+  const [account, set] = useState<Account | null>(null);
+  const [ratings, setRatings] = useState<ServerRatings>({});
+  const [hasTelegramWidget, setHasWidget] = useState(false);
+  const [failed, error] = useState(false);
+
+  const setAuth = useCallback(
+    (user: Account | null, nextRatings?: ServerRatings) => {
+      set(user);
+      if (nextRatings) setRatings(nextRatings);
+      if (!user) setRatings({});
+      error(false);
+    },
+    [],
+  );
+
+  const saveRating = useCallback(
+    async (filmId: string, rating?: number, review?: string) => {
+      try {
+        const res = await authFetch<{ ratings: ServerRatings }>("/rate", {
+          method: "POST",
+          body: JSON.stringify({
+            film: filmId,
+            rating: rating === undefined ? null : rating,
+            body: review === undefined ? null : review,
+          }),
+        });
+        setRatings(res.ratings || {});
+      } catch {
+        // Keep local copy even if offline.
+      }
+    },
+    [],
+  );
+
+  const logout = useCallback(async () => {
+    try {
+      await authFetch("/logout", { method: "POST" });
+    } catch {
+      // Ignore network failure on logout.
+    }
+    setAuth(null);
+  }, [setAuth]);
+
   useEffect(() => {
-    if (
-      !location.hash.includes("tgWebAppData") &&
-      !window.Telegram?.WebApp.initData
-    )
-      return;
-    const login = () => {
+    let active = true;
+    const tgLogin = async () => {
       const tg = window.Telegram?.WebApp;
       tg?.ready();
-      if (tg?.initData)
-        api("login")
-          .then((r) => set(r.me))
-          .catch(() => error(true));
-      else error(true);
+      if (!tg?.initData) {
+        if (active) error(true);
+        return;
+      }
+      try {
+        const res = await authFetch<{
+          user: Account;
+          ratings: ServerRatings;
+        }>("/telegram", {
+          method: "POST",
+          body: JSON.stringify({ initData: tg.initData }),
+        });
+        if (active) setAuth(res.user, res.ratings || {});
+      } catch {
+        try {
+          const r = await api("login");
+          if (active) set(r.me);
+        } catch {
+          if (active) error(true);
+        }
+      }
     };
-    if (window.Telegram?.WebApp) return login();
-    const script = document.createElement("script");
-    script.src = "https://telegram.org/js/telegram-web-app.js?65";
-    script.onload = login;
-    script.onerror = () => error(true);
-    document.head.appendChild(script);
-  }, []);
-  return { account, failed };
+
+    const loadTgScriptAndLogin = () => {
+      if (window.Telegram?.WebApp.initData) return tgLogin();
+      const script = document.createElement("script");
+      script.src = "https://telegram.org/js/telegram-web-app.js?65";
+      script.onload = () => tgLogin();
+      script.onerror = () => active && error(true);
+      document.head.appendChild(script);
+    };
+
+    authFetch<{
+      user: Account | null;
+      ratings: ServerRatings;
+      hasTelegramWidget?: boolean;
+    }>("/me")
+      .then((res) => {
+        if (!active) return;
+        setHasWidget(Boolean(res.hasTelegramWidget));
+        if (res.user) {
+          setAuth(res.user, res.ratings || {});
+          return;
+        }
+        if (isMiniApp()) loadTgScriptAndLogin();
+      })
+      .catch(() => {
+        if (active && isMiniApp()) loadTgScriptAndLogin();
+      });
+
+    return () => {
+      active = false;
+    };
+  }, [setAuth]);
+
+  return {
+    account,
+    failed,
+    ratings,
+    hasTelegramWidget,
+    setAuth,
+    saveRating,
+    logout,
+  };
+}
+
+function TelegramWidget({
+  onAuth,
+}: {
+  onAuth: (user: Record<string, unknown>) => void;
+}) {
+  const ref = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    const el = ref.current;
+    if (!el) return;
+    window.__wcOnTgAuth = (user) => onAuth(user);
+    el.innerHTML = "";
+    const s = document.createElement("script");
+    s.async = true;
+    s.src = "https://telegram.org/js/telegram-widget.js?22";
+    s.setAttribute("data-telegram-login", "WCinemaBot");
+    s.setAttribute("data-size", "large");
+    s.setAttribute("data-radius", "12");
+    s.setAttribute("data-onauth", "__wcOnTgAuth(user)");
+    s.setAttribute("data-request-access", "write");
+    el.appendChild(s);
+    return () => {
+      if (el) el.innerHTML = "";
+    };
+  }, [onAuth]);
+  return <div className="tgWidget" ref={ref} />;
+}
+
+export function AuthPanel({
+  t,
+  hasTelegramWidget,
+  onSuccess,
+}: {
+  t: Text;
+  hasTelegramWidget: boolean;
+  onSuccess: (user: Account, ratings: ServerRatings) => void;
+}) {
+  const [mode, setMode] = useState<"login" | "register">("login");
+  const [email, setEmail] = useState("");
+  const [username, setUsername] = useState("");
+  const [name, setName] = useState("");
+  const [loginValue, setLoginValue] = useState("");
+  const [password, setPassword] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [msg, setMsg] = useState("");
+  const mini = isMiniApp();
+
+  async function submit(e: React.FormEvent) {
+    e.preventDefault();
+    setBusy(true);
+    setMsg("");
+    try {
+      if (mode === "register") {
+        const res = await authFetch<{ user: Account; ratings: ServerRatings }>(
+          "/register",
+          {
+            method: "POST",
+            body: JSON.stringify({
+              email: email.trim(),
+              username: username.trim().replace(/^@+/, ""),
+              password,
+              name: name.trim(),
+            }),
+          },
+        );
+        onSuccess(res.user, res.ratings || {});
+      } else {
+        const res = await authFetch<{ user: Account; ratings: ServerRatings }>(
+          "/login",
+          {
+            method: "POST",
+            body: JSON.stringify({ login: loginValue.trim(), password }),
+          },
+        );
+        onSuccess(res.user, res.ratings || {});
+      }
+    } catch (err) {
+      setMsg(err instanceof Error ? err.message : t("Ошибка входа", "Sign-in error"));
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function tgWidgetAuth(widgetUser: Record<string, unknown>) {
+    setBusy(true);
+    setMsg("");
+    try {
+      const res = await authFetch<{ user: Account; ratings: ServerRatings }>(
+        "/telegram",
+        { method: "POST", body: JSON.stringify({ widgetData: widgetUser }) },
+      );
+      onSuccess(res.user, res.ratings || {});
+    } catch (err) {
+      setMsg(err instanceof Error ? err.message : t("Ошибка Telegram", "Telegram error"));
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function tgMiniAppAuth() {
+    const initData = window.Telegram?.WebApp.initData;
+    if (!initData) {
+      setMsg(t("Открой WCinema внутри Telegram", "Open WCinema inside Telegram"));
+      return;
+    }
+    setBusy(true);
+    setMsg("");
+    try {
+      const res = await authFetch<{ user: Account; ratings: ServerRatings }>(
+        "/telegram",
+        { method: "POST", body: JSON.stringify({ initData }) },
+      );
+      onSuccess(res.user, res.ratings || {});
+    } catch (err) {
+      setMsg(err instanceof Error ? err.message : t("Ошибка Telegram", "Telegram error"));
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  return (
+    <div className="authCard">
+      <div className="authTabs" role="tablist">
+        <button
+          type="button"
+          className={mode === "login" ? "on" : ""}
+          onClick={() => {
+            setMode("login");
+            setMsg("");
+          }}
+        >
+          {t("Вход", "Sign in")}
+        </button>
+        <button
+          type="button"
+          className={mode === "register" ? "on" : ""}
+          onClick={() => {
+            setMode("register");
+            setMsg("");
+          }}
+        >
+          {t("Регистрация", "Sign up")}
+        </button>
+      </div>
+      <form className="authForm" onSubmit={submit}>
+        {mode === "register" ? (
+          <>
+            <label className="authField">
+              <span>{t("Email", "Email")}</span>
+              <input
+                type="email"
+                required
+                autoComplete="email"
+                placeholder="you@example.com"
+                value={email}
+                onChange={(e) => setEmail(e.target.value)}
+              />
+            </label>
+            <label className="authField">
+              <span>{t("Логин (как в Telegram)", "Username (like Telegram)")}</span>
+              <div className="usernameWrap">
+                <b>@</b>
+                <input
+                  type="text"
+                  required
+                  minLength={3}
+                  maxLength={32}
+                  pattern="[A-Za-z0-9_]{3,32}"
+                  autoComplete="username"
+                  placeholder="my_cinema"
+                  value={username}
+                  onChange={(e) => setUsername(e.target.value.replace(/^@+/, ""))}
+                />
+              </div>
+            </label>
+            <label className="authField">
+              <span>{t("Имя (необязательно)", "Name (optional)")}</span>
+              <input
+                type="text"
+                maxLength={80}
+                autoComplete="name"
+                placeholder={t("Как тебя называть", "Display name")}
+                value={name}
+                onChange={(e) => setName(e.target.value)}
+              />
+            </label>
+          </>
+        ) : (
+          <label className="authField">
+            <span>{t("Email или @логин", "Email or @username")}</span>
+            <input
+              type="text"
+              required
+              autoComplete="username"
+              placeholder="you@example.com / @my_cinema"
+              value={loginValue}
+              onChange={(e) => setLoginValue(e.target.value)}
+            />
+          </label>
+        )}
+        <label className="authField">
+          <span>{t("Пароль", "Password")}</span>
+          <input
+            type="password"
+            required
+            minLength={mode === "register" ? 6 : 1}
+            autoComplete={mode === "register" ? "new-password" : "current-password"}
+            placeholder={mode === "register" ? t("Минимум 6 символов", "Min 6 characters") : "••••••"}
+            value={password}
+            onChange={(e) => setPassword(e.target.value)}
+          />
+        </label>
+        <button className="primary" type="submit" disabled={busy}>
+          {busy
+            ? "…"
+            : mode === "register"
+              ? t("Создать аккаунт", "Create account")
+              : t("Войти", "Sign in")}
+        </button>
+      </form>
+      <div className="authDivider">
+        <span>{t("или через Telegram", "or via Telegram")}</span>
+      </div>
+      {mini ? (
+        <button
+          type="button"
+          className="tgBtn"
+          disabled={busy}
+          onClick={tgMiniAppAuth}
+        >
+          {t("Войти через Telegram", "Sign in with Telegram")}
+        </button>
+      ) : hasTelegramWidget ? (
+        <TelegramWidget onAuth={tgWidgetAuth} />
+      ) : (
+        <a className="tgBtn" href="https://t.me/WCinemaBot?startapp">
+          {t("Открыть в Telegram", "Open in Telegram")}
+        </a>
+      )}
+      {msg && (
+        <p className="authError" role="alert">
+          {msg}
+        </p>
+      )}
+    </div>
+  );
+}
+
+export function LinkTelegram({
+  t,
+  hasTelegramWidget,
+  onLinked,
+}: {
+  t: Text;
+  hasTelegramWidget: boolean;
+  onLinked: (user: Account, ratings: ServerRatings) => void;
+}) {
+  const [busy, setBusy] = useState(false);
+  const [msg, setMsg] = useState("");
+  const mini = isMiniApp();
+
+  async function linkPayload(body: object) {
+    setBusy(true);
+    setMsg("");
+    try {
+      const res = await authFetch<{ user: Account; ratings: ServerRatings }>(
+        "/link-telegram",
+        { method: "POST", body: JSON.stringify(body) },
+      );
+      onLinked(res.user, res.ratings || {});
+    } catch (err) {
+      setMsg(err instanceof Error ? err.message : t("Не удалось привязать", "Link failed"));
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  return (
+    <div className="authLinkCard">
+      <b>{t("Привязать Telegram", "Link Telegram")}</b>
+      <small>
+        {t(
+          "Профиль полностью переключится на ваш Telegram (имя, @ник и фото), а все ваши оценки фильмам сохранятся.",
+          "Your profile will switch to Telegram (name, @username, photo) while keeping all your ratings.",
+        )}
+      </small>
+      {mini ? (
+        <button
+          type="button"
+          className="tgBtn"
+          disabled={busy}
+          onClick={() => {
+            const initData = window.Telegram?.WebApp.initData;
+            if (!initData)
+              return setMsg(t("Открой WCinema в Telegram", "Open WCinema in Telegram"));
+            linkPayload({ initData });
+          }}
+        >
+          {busy ? "…" : t("Привязать текущий Telegram", "Link this Telegram")}
+        </button>
+      ) : hasTelegramWidget ? (
+        <TelegramWidget onAuth={(widgetData) => linkPayload({ widgetData })} />
+      ) : (
+        <small>
+          {t(
+            "Чтобы привязать в браузере, добавь TELEGRAM_BOT_TOKEN на VPS — либо открой этот аккаунт в Mini App.",
+            "To link from a browser, set TELEGRAM_BOT_TOKEN on the VPS.",
+          )}
+        </small>
+      )}
+      {msg && (
+        <p className="authError" role="alert">
+          {msg}
+        </p>
+      )}
+    </div>
+  );
 }
 function Portrait({ photo, name }: { photo?: string; name: string }) {
   const [broken, set] = useState(false);

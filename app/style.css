@@ -884,3 +884,154 @@ form small {
   line-height: 1.6;
   margin: 14px 0 20px;
 }
+
+/* === Auth, registration & Telegram linking === */
+.authHeader {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+.authLogout {
+  padding: 8px 14px;
+  border-radius: 10px;
+  background: #232132;
+  color: #f3f1ff;
+  font-size: 13px;
+  border: 1px solid #393652;
+  cursor: pointer;
+}
+.authMeta {
+  margin: 12px 0 18px;
+  display: grid;
+  gap: 10px;
+}
+.authBadge {
+  display: inline-flex;
+  align-items: center;
+  width: fit-content;
+  padding: 6px 12px;
+  border-radius: 999px;
+  background: #22352c;
+  color: #7ee7a8;
+  font-size: 13px;
+  font-weight: 600;
+}
+.authEmail {
+  color: #9e9cb5;
+  font-size: 13px;
+}
+.authCard,
+.authLinkCard {
+  background: #1a1826;
+  border: 1px solid #2e2b42;
+  border-radius: 16px;
+  padding: 16px;
+  margin: 14px 0 20px;
+  display: grid;
+  gap: 12px;
+  max-width: 440px;
+}
+.authTabs {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 6px;
+  background: #12111b;
+  padding: 4px;
+  border-radius: 12px;
+}
+.authTabs button {
+  padding: 9px 12px;
+  border-radius: 9px;
+  font-weight: 600;
+  font-size: 14px;
+  color: #a9a6c4;
+  background: transparent;
+  cursor: pointer;
+}
+.authTabs button.on {
+  background: #7c4dff;
+  color: #fff;
+}
+.authForm {
+  display: grid;
+  gap: 10px;
+}
+.authField {
+  display: grid;
+  gap: 5px;
+  padding: 0 !important;
+  background: transparent !important;
+}
+.authField span {
+  font-size: 12px;
+  color: #aba8c2;
+}
+.authField input {
+  background: #12111b;
+  border: 1px solid #35324d;
+  border-radius: 10px;
+  padding: 10px 12px;
+  color: #fff;
+  font-size: 15px;
+}
+.usernameWrap {
+  display: flex;
+  align-items: center;
+  background: #12111b;
+  border: 1px solid #35324d;
+  border-radius: 10px;
+  padding-left: 12px;
+}
+.usernameWrap b {
+  color: #9e7bff;
+  font-size: 15px;
+}
+.usernameWrap input {
+  border: none;
+  background: transparent;
+  padding-left: 4px;
+}
+.authDivider {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  color: #8f8ca8;
+  font-size: 12px;
+}
+.authDivider::before,
+.authDivider::after {
+  content: "";
+  flex: 1;
+  height: 1px;
+  background: #2f2c44;
+}
+.tgBtn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  padding: 11px 16px;
+  border-radius: 12px;
+  background: #229ed9;
+  color: #fff !important;
+  font-weight: 600;
+  font-size: 14px;
+  text-decoration: none;
+  cursor: pointer;
+}
+.tgWidget {
+  display: flex;
+  justify-content: center;
+  min-height: 40px;
+}
+.authJoinActions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 10px;
+}
+.authError {
+  color: #ff8a8a;
+  font-size: 13px;
+  margin: 0;
+}

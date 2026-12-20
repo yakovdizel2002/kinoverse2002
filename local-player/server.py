@@ -91,6 +91,11 @@ def resolve_with_fallback(host, port, *args, **kwargs):
 socket.getaddrinfo = resolve_with_fallback
 
 app = FastAPI(title="WCinema local player")
+try:
+    from auth_api import router as auth_router
+    app.include_router(auth_router)
+except ImportError:
+    pass
 
 # The iframe resolver runs on the VPS; the Mini App only receives public URLs.
 _player_cache = {}
@@ -303,7 +308,8 @@ async def resolve_player(kinopoisk_id: int):
 app.add_middleware(
     CORSMiddleware,
     allow_origins=["http://localhost:3000", "http://127.0.0.1:3000"],
-    allow_methods=["GET"],
+    allow_credentials=True,
+    allow_methods=["GET", "POST", "DELETE", "OPTIONS"],
     allow_headers=["*"],
 )
 

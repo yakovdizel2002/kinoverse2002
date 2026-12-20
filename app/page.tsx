@@ -28,7 +28,16 @@ import {
   portrait,
 } from "./data";
 import { extra } from "./cast";
-import { useAccount, Cast, Feed, Author, Publish } from "./community";
+import {
+  useAccount,
+  AuthPanel,
+  LinkTelegram,
+  isMiniApp,
+  Cast,
+  Feed,
+  Author,
+  Publish,
+} from "./community";
 const catalog = [...originals, ...extra[0]],
   translated = [...englishFilms, ...extra[1]];
 const ruSections = ["Главная", "Поиск", "Каталог", "Моё", "Профиль"];
@@ -202,17 +211,38 @@ export default function App() {
     setCountry("");
     order("");
   }
-  const { account, failed } = useAccount();
+  const {
+    account,
+    failed,
+    ratings: serverRatings,
+    hasTelegramWidget,
+    setAuth,
+    saveRating,
+    logout,
+  } = useAccount();
   const key = account ? "wc1-" + account.id : "wc1";
   const common = { t, en, films, open };
   const hero = films[featured[slide]];
   useEffect(() => {
     try {
-      setNotes(JSON.parse(localStorage.getItem(key) || "{}"));
+      const localData = JSON.parse(localStorage.getItem(key) || "{}");
+      if (account && Object.keys(serverRatings).length) {
+        const merged: Record<string, Note> = { ...localData };
+        for (const [filmId, sr] of Object.entries(serverRatings)) {
+          merged[filmId] = {
+            ...merged[filmId],
+            ...(sr.rating !== undefined ? { rating: sr.rating } : {}),
+            ...(sr.review !== undefined ? { review: sr.review } : {}),
+          };
+        }
+        setNotes(merged);
+      } else {
+        setNotes(localData);
+      }
     } catch {
       warn(true);
     }
-  }, [key]);
+  }, [key, account, serverRatings]);
   useEffect(() => {
     if ((movie || person) && dialog.current) dialog.current.scrollTop = 0;
     if (movie || person) dialog.current?.showModal();
@@ -220,6 +250,9 @@ export default function App() {
   }, [movie, person]);
   function update(f: Film, patch: Note) {
     if (!account && ("rating" in patch || "review" in patch)) return;
+    if (account && ("rating" in patch || "review" in patch)) {
+      saveRating(f[0], patch.rating, patch.review);
+    }
     const fresh = {
       ...notes,
       [f[0]]: {
@@ -509,19 +542,54 @@ export default function App() {
             <h1>{sections[tab]}</h1>
             {tab === 4 ? (
               <>
-                <Author person={account || { name: t("Гость", "Guest") }} />
-                {!account && (
-                  <p>
-                    {failed
-                      ? t(
-                          "Не удалось подтвердить вход. Запусти мини-приложение заново.",
-                          "Sign-in failed. Reopen the Mini App.",
-                        )
-                      : t(
-                          "Читай ленту без входа. Для оценок и публикаций открой WCinema в Telegram.",
-                          "Read the feed as a guest. Open WCinema in Telegram to rate and post.",
-                        )}
-                  </p>
+                <div className="authHeader">
+                  <Author person={account || { name: t("Гость", "Guest") }} />
+                  {account && (
+                    <button
+                      type="button"
+                      className="authLogout"
+                      onClick={() => logout()}
+                    >
+                      {t("Выйти", "Sign out")}
+                    </button>
+                  )}
+                </div>
+                {account ? (
+                  <div className="authMeta">
+                    {account.telegramLinked ? (
+                      <span className="authBadge">
+                        ✓ {t("Telegram подключён", "Telegram linked")}
+                      </span>
+                    ) : (
+                      <LinkTelegram
+                        t={t}
+                        hasTelegramWidget={hasTelegramWidget}
+                        onLinked={(u, r) => setAuth(u, r)}
+                      />
+                    )}
+                    {account.email && (
+                      <small className="authEmail">{account.email}</small>
+                    )}
+                  </div>
+                ) : (
+                  <>
+                    <p>
+                      {failed
+                        ? t(
+                            "Не удалось подтвердить вход. Войди через форму ниже или перезапусти мини-приложение.",
+                            "Sign-in failed. Use the form below or reopen the Mini App.",
+                          )
+                        : t(
+                            "Читай ленту без входа. Чтобы оценивать фильмы и сохранять профиль — войди или зарегистрируйся.",
+                            "Read the feed as a guest. Sign in or create an account to rate films.",
+                          )}
+                    </p>
+                    <AuthPanel
+                      t={t}
+                      hasTelegramWidget={hasTelegramWidget}
+                      onSuccess={(u, r) => setAuth(u, r)}
+                    />
+                  </>
                 )}
                 <div className="chips">
                   {lists.map((l, i) => (
@@ -874,16 +942,28 @@ export default function App() {
                   <div className="join">
                     <p>
                       {t(
-                        "Оценки и рецензии доступны после входа через Telegram.",
-                        "Sign in through Telegram to rate and review.",
+                        "Оценки и рецензии доступны после входа по почте или через Telegram.",
+                        "Sign in with email or Telegram to rate and review.",
                       )}
                     </p>
-                    <a
-                      className="primary"
-                      href="https://t.me/WCinemaBot?startapp"
-                    >
-                      {t("Открыть в Telegram", "Open in Telegram")}
-                    </a>
+                    <div className="authJoinActions">
+                      <button
+                        type="button"
+                        className="primary"
+                        onClick={() => {
+                          open(null);
+                          navigate(4);
+                        }}
+                      >
+                        {t("Войти / Регистрация", "Sign in / Sign up")}
+                      </button>
+                      <a
+                        className="tgBtn"
+                        href="https://t.me/WCinemaBot?startapp"
+                      >
+                        {t("Открыть в Telegram", "Open in Telegram")}
+                      </a>
+                    </div>
                   </div>
                 ) : (
                   <>
@@ -926,11 +1006,11 @@ export default function App() {
                       </button>
                       <small>
                         {t(
-                          "Сохранится только в этом браузере",
-                          "Saved in this browser only",
+                          "Сохранится в твоём профиле",
+                          "Saved to your profile",
                         )}
                       </small>
-                      {account && (
+                      {account && isMiniApp() && (
                         <Publish
                           film={movie}
                           t={t}
