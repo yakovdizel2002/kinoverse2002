@@ -28,7 +28,10 @@ class Worker(BaseHTTPRequestHandler):
         time.sleep(.25 if data["source"] == "fast" else 1.2)
         self.send_response(200)
         self.end_headers()
-        self.wfile.write(json.dumps({"streamUrl":"https://example.org/"+data["source"]+".mp4"}).encode())
+        try:
+            self.wfile.write(json.dumps({"streamUrl":"https://example.org/"+data["source"]+".mp4"}).encode())
+        except ConnectionError:
+            pass  # The SSE client deliberately disconnected.
 
 
 def wait_for(check):
@@ -82,14 +85,26 @@ if __name__ == "__main__":
                     get(phase)
                     return exists(phase)
                 wait_for(probe)
+                previous = "same" if phase == "late" else "during-outage"
+                assert client.get("/video/"+previous).status_code == 200
+                wait_for(lambda: exists(previous))
                 print(phase, "Redis cache verified")
                 redis.terminate()
                 redis.wait()
                 time.sleep(.4)
+                if phase == "late":
+                    get("during-outage")
             assert len(get("race", ("fast","slow"))["mirrors"]) == 1
             assert len(client.get("/video/race").json()["mirrors"]) == 1
             wait_for(lambda: len(client.get("/video/race").json()["mirrors"]) == 2)
-            print("singleflight, proxy, winner and hydration OK")
+            items = [{"id":f"item-{i}", "sources":[{"source":"fast","url":"https://example.org"}]}
+                     for i in range(15)]
+            before = len(calls)
+            with client.stream("GET", "/feed-stream", params={"items":json.dumps(items)}) as response:
+                wait_for(lambda: len(calls) >= before + 5)
+            time.sleep(.6)
+            assert len(calls) == before + 5, calls[before:]
+            print("singleflight, proxy, winner, hydration and SSE cancellation OK")
         finally:
             gateway.terminate()
             gateway.wait()

@@ -67,12 +67,35 @@ export function computeTtlSeconds(mirrors = [], fallback = DEFAULT_TTL_SEC) {
   return Math.max(0, Math.floor(earliestRemaining));
 }
 
+async function restoreLocal(key) {
+  const local = memoryCache.get(key);
+  if (!local) return false;
+  const ttl = local.expiresAt - Date.now();
+  if (ttl <= 0) return false;
+  // Do not overwrite another gateway's entry or renew a signed URL.
+  return redis.set(key, JSON.stringify(local.value), "PX", ttl, "NX");
+}
+
 export async function getCachedVideo(id) {
   const key = `video:${id}`;
   if (redis && redis.status === "ready") {
     try {
       const raw = await redis.get(key);
-      return raw ? JSON.parse(raw) : null;
+      if (raw) {
+        memoryCache.delete(key);
+        return JSON.parse(raw);
+      }
+      const local = memoryCache.get(key);
+      if (local && local.expiresAt > Date.now()) {
+        // Both lookup keys may have been populated while Redis was offline.
+        const alias = "video:" + local.value.id;
+        if (alias !== key) await restoreLocal(alias);
+        const saved = await restoreLocal(key);
+        if (!saved) {
+          const newer = await redis.get(key);
+          if (newer) return JSON.parse(newer);
+        }
+      }
     } catch {
       // Fall through to memory.
     }
@@ -93,6 +116,7 @@ export async function setCachedVideo(id, payload) {
   if (redis && redis.status === "ready") {
     try {
       await redis.set(key, JSON.stringify(payload), "EX", ttlSec);
+      memoryCache.delete(key);
       return ttlSec;
     } catch {
       // Fall through to memory.

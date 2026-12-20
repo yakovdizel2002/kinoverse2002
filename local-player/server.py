@@ -908,12 +908,12 @@ async def proxy_video(token: str, request: Request):
     url = get_video_url(token)
     if not url:
         raise HTTPException(404, "Ссылка на видео устарела")
-    upstream_headers = {}
+    upstream_headers = {"Accept-Encoding": "identity"}
     range_header = request.headers.get("range")
-    if range_header:
-        upstream_headers["Range"] = range_header
-    elif request.method == "HEAD":
+    if request.method == "HEAD":
         upstream_headers["Range"] = "bytes=0-0"
+    elif range_header:
+        upstream_headers["Range"] = range_header
 
     client = get_video_client()
     started = time.monotonic()
@@ -952,7 +952,18 @@ async def proxy_video(token: str, request: Request):
         )
     if request.method == "HEAD":
         await upstream.aclose()
-        return Response(status_code=200, headers=headers)
+        if upstream.status_code == 206:
+            # The one-byte probe describes a slice, but HEAD describes the whole file.
+            match = re.fullmatch(r"bytes 0-0/(\d+)", headers.pop("Content-Range", ""))
+            if not match:
+                raise HTTPException(502, "Не удалось определить размер видео")
+            headers["Content-Length"] = match[1]
+        elif upstream.status_code == 416:
+            return Response(status_code=416, headers=headers)
+        response = Response(status_code=200, headers=headers)
+        if "Content-Length" not in headers:
+            del response.headers["content-length"]
+        return response
 
     async def iter_bytes():
         try:
