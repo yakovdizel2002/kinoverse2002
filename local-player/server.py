@@ -96,6 +96,11 @@ try:
     app.include_router(auth_router)
 except ImportError:
     pass
+try:
+    from watch_party import router as watch_party_router
+    app.include_router(watch_party_router)
+except ImportError:
+    pass
 
 # The iframe resolver runs on the VPS; the Mini App only receives public URLs.
 _player_cache = {}

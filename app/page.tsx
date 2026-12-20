@@ -19,7 +19,10 @@ import {
   ArrowRight,
   Flame,
   Clapperboard,
+  Users,
 } from "lucide-react";
+import { WatchPartyRoom, filmToPartyFilm } from "./WatchPartyRoom";
+import type { PartyFilm } from "./watchParty";
 import {
   films as originals,
   Film,
@@ -40,7 +43,7 @@ import {
 } from "./community";
 const catalog = [...originals, ...extra[0]],
   translated = [...englishFilms, ...extra[1]];
-const ruSections = ["Главная", "Поиск", "Каталог", "Моё", "Профиль"];
+const ruSections = ["Главная", "Поиск", "Каталог", "Моё", "Профиль", "Вместе"];
 const featured = [0, 20, 11, 3, 12];
 const popular = [1, 11, 5, 7, 15, 8, 13, 16, 19, 3, 4, 0];
 const ruLists = ["Хочу посмотреть", "Избранное", "Просмотрено"] as const;
@@ -159,8 +162,19 @@ export default function App() {
     more(36);
   }, [kind, year, genre, country, sort, tab, mode, q, en]);
   const sections = en
-    ? ["Home", "Search", "Catalog", "Library", "Profile"]
+    ? ["Home", "Search", "Catalog", "Library", "Profile", "Together"]
     : ruSections;
+  const [partyCode, setPartyCode] = useState("");
+  const [partyFilm, setPartyFilm] = useState<PartyFilm | null>(null);
+  useEffect(() => {
+    try {
+      const code = new URLSearchParams(window.location.search).get("party");
+      if (code) {
+        setPartyCode(code.trim().toUpperCase());
+        navigate(5);
+      }
+    } catch {}
+  }, []);
   const lists = en ? ["Watchlist", "Favorites", "Watched"] : ruLists;
   const types = en
     ? ["All", "Movies", "TV shows", "Anime", "Animation", "K-dramas"]
@@ -354,7 +368,7 @@ export default function App() {
     return () => clearTimeout(timer);
   }, [tab]);
   const results =
-    tab === 0 || tab === 4 || (tab === 2 && mode === 1)
+    tab === 0 || tab === 4 || tab === 5 || (tab === 2 && mode === 1)
       ? []
       : visible
           .filter(
@@ -420,7 +434,7 @@ export default function App() {
           Cinema
         </button>
         <nav>
-          {[House, Search, LayoutGrid, Bookmark, UserRound].map((Icon, i) => (
+          {[House, Search, LayoutGrid, Bookmark, UserRound, Users].map((Icon, i) => (
             <button
               key={i}
               className={tab === i ? "current" : ""}
@@ -540,7 +554,19 @@ export default function App() {
         ) : (
           <>
             <h1>{sections[tab]}</h1>
-            {tab === 4 ? (
+            {tab === 5 ? (
+              <WatchPartyRoom
+                account={account}
+                films={films}
+                t={t}
+                initialCode={partyCode}
+                initialFilm={partyFilm}
+                onClearInitial={() => {
+                  setPartyCode("");
+                  setPartyFilm(null);
+                }}
+              />
+            ) : tab === 4 ? (
               <>
                 <div className="authHeader">
                   <Author person={account || { name: t("Гость", "Guest") }} />
@@ -907,6 +933,17 @@ export default function App() {
                       {lists[i]}
                     </button>
                   ))}
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setPartyFilm(filmToPartyFilm(movie));
+                      open(null);
+                      navigate(5);
+                    }}
+                  >
+                    <Users size={16} />
+                    {t("Вместе", "Party")}
+                  </button>
                 </div>
                 {details?.key === detailKey && details.cast?.length ? (
                   <div className="cast">

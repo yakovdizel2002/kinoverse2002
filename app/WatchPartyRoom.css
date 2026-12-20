@@ -1,0 +1,466 @@
+/* WCinema Watch Party — Room UI & Fullscreen Overlay Chat */
+.wpWrap {
+  display: grid;
+  gap: 18px;
+}
+
+.wpLobby {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(260px, 1fr));
+  gap: 16px;
+}
+
+.wpCard {
+  background: #1a1826;
+  border: 1px solid #2e2b42;
+  border-radius: 18px;
+  padding: 20px;
+  display: grid;
+  gap: 12px;
+}
+
+.wpCard h2 {
+  margin: 0;
+  font-size: 19px;
+}
+
+.wpCard p {
+  margin: 0;
+  color: #a9a6c4;
+  font-size: 14px;
+  line-height: 1.5;
+}
+
+.wpJoinRow {
+  display: flex;
+  gap: 10px;
+}
+
+.wpJoinRow input {
+  flex: 1;
+  background: #12111b;
+  border: 1px solid #35324d;
+  border-radius: 12px;
+  padding: 11px 14px;
+  color: #fff;
+  font-size: 16px;
+  letter-spacing: 0.14em;
+  text-transform: uppercase;
+  font-weight: 700;
+}
+
+.wpTopBar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  background: #1a1826;
+  border: 1px solid #2e2b42;
+  border-radius: 16px;
+  padding: 12px 16px;
+}
+
+.wpRoomMeta {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px;
+}
+
+.wpCode {
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: 16px;
+  font-weight: 700;
+  letter-spacing: 0.12em;
+  padding: 6px 12px;
+  border-radius: 10px;
+  background: #27223d;
+  color: #d7c7ff;
+  border: 1px solid #483b75;
+}
+
+.wpBadge {
+  font-size: 12px;
+  padding: 5px 10px;
+  border-radius: 999px;
+  background: #232132;
+  color: #c7c4de;
+}
+
+.wpBadge.ok {
+  background: #1d3528;
+  color: #7ee7a8;
+}
+
+.wpTopActions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.wpBtn {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 8px 13px;
+  border-radius: 10px;
+  background: #262336;
+  color: #f3f1ff;
+  border: 1px solid #3c3857;
+  font-size: 13px;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.wpBtn:hover {
+  background: #312d46;
+}
+
+.wpBtn.accent {
+  background: #7c4dff;
+  border-color: #7c4dff;
+  color: #fff;
+}
+
+.wpBtn.danger {
+  background: #362027;
+  border-color: #5b2f3d;
+  color: #ffb3be;
+}
+
+.wpParticipants {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.wpPerson {
+  font-size: 13px;
+  padding: 5px 11px;
+  border-radius: 999px;
+  background: #191724;
+  border: 1px solid #2e2b42;
+  color: #d8d5ec;
+}
+
+.wpPerson.host {
+  border-color: #7c4dff;
+  color: #fff;
+}
+
+/* Main Stage — becomes fullscreen target so overlay chat stays visible! */
+.wpStage {
+  position: relative;
+  width: 100%;
+  aspect-ratio: 16 / 9;
+  background: #07060c;
+  border-radius: 18px;
+  overflow: hidden;
+  border: 1px solid #2e2b42;
+}
+
+.wpStage:fullscreen {
+  border-radius: 0;
+  border: none;
+  aspect-ratio: auto;
+  width: 100vw;
+  height: 100vh;
+}
+
+.wpVideo {
+  width: 100%;
+  height: 100%;
+  display: block;
+  object-fit: contain;
+  background: #000;
+}
+
+.wpEmptyStage {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 10px;
+  color: #a9a6c4;
+  text-align: center;
+  padding: 20px;
+}
+
+/* Bottom custom controls */
+.wpControls {
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  padding: 28px 14px 12px;
+  background: linear-gradient(transparent, rgba(5, 4, 10, 0.92));
+  display: grid;
+  gap: 8px;
+  z-index: 4;
+}
+
+.wpSeek {
+  width: 100%;
+  accent-color: #7c4dff;
+  cursor: pointer;
+}
+
+.wpCtrlRow {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.wpCtrlGroup {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.wpIconBtn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
+  min-width: 34px;
+  height: 34px;
+  padding: 0 9px;
+  border-radius: 9px;
+  border: 1px solid rgba(255, 255, 255, 0.16);
+  background: rgba(20, 18, 30, 0.78);
+  color: #fff;
+  font-size: 13px;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.wpIconBtn.on {
+  background: #7c4dff;
+  border-color: #7c4dff;
+}
+
+.wpTime {
+  font-variant-numeric: tabular-nums;
+  font-size: 12px;
+  color: #e4e1f5;
+}
+
+.wpRateSelect {
+  height: 34px;
+  border-radius: 9px;
+  border: 1px solid rgba(255, 255, 255, 0.16);
+  background: rgba(20, 18, 30, 0.88);
+  color: #fff;
+  padding: 0 8px;
+  font-size: 12px;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+/* Fullscreen-safe Overlay Chat Drawer */
+.wpChatOverlay {
+  position: absolute;
+  top: 12px;
+  right: 12px;
+  bottom: 76px;
+  width: min(320px, 84%);
+  display: flex;
+  flex-direction: column;
+  background: rgba(14, 13, 22, 0.78);
+  backdrop-filter: blur(12px);
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  border-radius: 16px;
+  overflow: hidden;
+  z-index: 6;
+}
+
+.wpChatHead {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 10px 12px;
+  border-bottom: 1px solid rgba(255, 255, 255, 0.1);
+  font-size: 13px;
+  font-weight: 700;
+}
+
+.wpChatList {
+  flex: 1;
+  overflow-y: auto;
+  padding: 10px 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.wpChatMsg {
+  background: rgba(255, 255, 255, 0.08);
+  border-radius: 10px;
+  padding: 7px 10px;
+  font-size: 13px;
+  line-height: 1.35;
+  overflow-wrap: anywhere;
+}
+
+.wpChatMsg b {
+  color: #cbb5ff;
+  font-size: 12px;
+  margin-right: 6px;
+}
+
+.wpChatEmpty {
+  color: #9e9cb5;
+  font-size: 12px;
+  text-align: center;
+  margin-top: auto;
+  margin-bottom: auto;
+}
+
+.wpChatForm {
+  display: flex;
+  gap: 6px;
+  padding: 8px;
+  border-top: 1px solid rgba(255, 255, 255, 0.1);
+}
+
+.wpChatForm input {
+  flex: 1;
+  background: rgba(255, 255, 255, 0.1);
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  border-radius: 9px;
+  padding: 8px 10px;
+  color: #fff;
+  font-size: 13px;
+}
+
+.wpChatForm button {
+  padding: 8px 12px;
+  border-radius: 9px;
+  background: #7c4dff;
+  color: #fff;
+  font-weight: 700;
+  font-size: 13px;
+  cursor: pointer;
+}
+
+/* Floating toast when chat drawer is closed */
+.wpToasts {
+  position: absolute;
+  right: 14px;
+  bottom: 84px;
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  gap: 6px;
+  pointer-events: none;
+  z-index: 5;
+  max-width: min(300px, 75%);
+}
+
+.wpToast {
+  background: rgba(16, 15, 26, 0.8);
+  backdrop-filter: blur(8px);
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  border-radius: 10px;
+  padding: 6px 10px;
+  font-size: 12px;
+  color: #f3f1ff;
+}
+
+.wpToast b {
+  color: #cbb5ff;
+  margin-right: 5px;
+}
+
+/* Picker & Series controls */
+.wpPicker {
+  background: #1a1826;
+  border: 1px solid #2e2b42;
+  border-radius: 16px;
+  padding: 16px;
+  display: grid;
+  gap: 12px;
+}
+
+.wpPicker input {
+  background: #12111b;
+  border: 1px solid #35324d;
+  border-radius: 11px;
+  padding: 10px 12px;
+  color: #fff;
+  font-size: 15px;
+}
+
+.wpResults {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(220px, 1fr));
+  gap: 8px;
+  max-height: 220px;
+  overflow-y: auto;
+}
+
+.wpResultBtn {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  text-align: left;
+  background: #12111b;
+  border: 1px solid #2e2b42;
+  border-radius: 11px;
+  padding: 7px 9px;
+  color: #fff;
+  cursor: pointer;
+}
+
+.wpResultBtn:hover {
+  border-color: #7c4dff;
+}
+
+.wpResultBtn img {
+  width: 36px;
+  height: 52px;
+  object-fit: cover;
+  border-radius: 6px;
+  flex-shrink: 0;
+}
+
+.wpResultBtn small {
+  display: block;
+  color: #9e9cb5;
+  font-size: 12px;
+}
+
+.wpSeriesBar {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 10px;
+  align-items: center;
+}
+
+.wpSeriesBar label {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 13px;
+  color: #c7c4de;
+}
+
+.wpSeriesBar select {
+  background: #12111b;
+  border: 1px solid #35324d;
+  border-radius: 9px;
+  padding: 6px 10px;
+  color: #fff;
+  font-size: 13px;
+}
+
+.wpError {
+  color: #ff8a8a;
+  font-size: 13px;
+  margin: 0;
+}
