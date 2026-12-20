@@ -675,8 +675,13 @@ export function Feed({
   open,
   account,
   local,
-}: { account: Account | null; local: React.ReactNode } & Props) {
-  const [mode, choose] = useState(0),
+  onlyMine = false,
+}: {
+  account: Account | null;
+  local: React.ReactNode;
+  onlyMine?: boolean;
+} & Props) {
+  const [mode, choose] = useState(onlyMine ? 1 : 0),
     [posts, save] = useState<Post[]>([]),
     [more, next] = useState(false),
     [busy, set] = useState(false),
@@ -721,30 +726,48 @@ export function Feed({
   }
   useEffect(() => {
     save([]);
+    if (onlyMine && !account) return;
     if (mode !== 2) load();
-  }, [mode]);
+  }, [mode, onlyMine, account?.id]);
   return (
     <div className="feed">
-      <h2>{t("Лента отзывов", "Review feed")}</h2>
+      <h2>
+        {onlyMine
+          ? t("Мои отзывы", "My reviews")
+          : t("Лента отзывов", "Review feed")}
+      </h2>
       {account && (
         <div className="chips">
-          {[
-            t("Все", "Everyone"),
-            t("Мои публикации", "My posts"),
-            t("Личные", "Private"),
-          ].map((s, i) => (
+          {(onlyMine
+            ? [
+                [t("Мои публикации", "My posts"), 1],
+                [t("Личные", "Private"), 2],
+              ]
+            : [
+                [t("Все", "Everyone"), 0],
+                [t("Мои публикации", "My posts"), 1],
+                [t("Личные", "Private"), 2],
+              ]
+          ).map(([s, idx]) => (
             <button
               disabled={busy}
-              key={i}
-              className={mode === i ? "on" : ""}
-              onClick={() => choose(i)}
+              key={String(idx)}
+              className={mode === idx ? "on" : ""}
+              onClick={() => choose(Number(idx))}
             >
               {s}
             </button>
           ))}
         </div>
       )}
-      {mode === 2 ? (
+      {onlyMine && !account ? (
+        <p>
+          {t(
+            "Войди в аккаунт, чтобы видеть свои отзывы и оценки.",
+            "Sign in to view your reviews and ratings.",
+          )}
+        </p>
+      ) : mode === 2 ? (
         local
       ) : (
         <>

@@ -1,6 +1,8 @@
 """WCinema Watch Party: real-time room state, WebSocket sync, and chat."""
 import asyncio
 import hmac
+import json
+import os
 import secrets
 import time
 from typing import Any
@@ -18,6 +20,51 @@ _MAX_CHAT = 50
 
 _rooms: dict[str, dict[str, Any]] = {}
 _rooms_lock = asyncio.Lock()
+
+# === Global public chat (accessible to guests & signed-in users) ===
+_GLOBAL_CHAT_FILE = os.getenv(
+    "WC_GLOBAL_CHAT_FILE",
+    os.path.join(os.path.dirname(os.path.abspath(__file__)), "global_chat.json"),
+)
+_MAX_GLOBAL_CHAT = 100
+_global_chat_lock = asyncio.Lock()
+_global_clients: dict[str, WebSocket] = {}
+
+
+def _load_global_chat() -> list[dict[str, Any]]:
+    try:
+        if os.path.exists(_GLOBAL_CHAT_FILE):
+            with open(_GLOBAL_CHAT_FILE, "r", encoding="utf-8") as fh:
+                data = json.load(fh)
+                if isinstance(data, list):
+                    return data[-_MAX_GLOBAL_CHAT:]
+    except Exception:
+        pass
+    return []
+
+
+def _save_global_chat(messages: list[dict[str, Any]]) -> None:
+    try:
+        tmp = _GLOBAL_CHAT_FILE + ".tmp"
+        with open(tmp, "w", encoding="utf-8") as fh:
+            json.dump(messages[-_MAX_GLOBAL_CHAT:], fh, ensure_ascii=False)
+        os.replace(tmp, _GLOBAL_CHAT_FILE)
+    except Exception:
+        pass
+
+
+_global_chat: list[dict[str, Any]] = _load_global_chat()
+
+
+async def _broadcast_global(message: dict[str, Any]) -> None:
+    dead = []
+    for cid, ws in list(_global_clients.items()):
+        try:
+            await ws.send_json(message)
+        except Exception:
+            dead.append(cid)
+    for cid in dead:
+        _global_clients.pop(cid, None)
 
 
 def _now() -> float:
@@ -366,3 +413,70 @@ async def party_ws(
                 existing,
                 {"type": "participants", "hostId": host_id, "participants": participants},
             )
+
+
+@router.get("/global-chat")
+async def get_global_chat():
+    async with _global_chat_lock:
+        return {"messages": _global_chat[-50:], "online": len(_global_clients)}
+
+
+@router.websocket("/global-chat/ws")
+async def global_chat_ws(
+    ws: WebSocket,
+    clientId: str = Query(default=""),
+    name: str = Query(default="Гость"),
+    username: str = Query(default=""),
+):
+    cid = (clientId or secrets.token_urlsafe(8))[:48]
+    display_name = (name.strip() or "Гость")[:64]
+    clean_user = username.strip().lstrip("@")[:32] or None
+
+    await ws.accept()
+    async with _global_chat_lock:
+        _global_clients[cid] = ws
+        history = list(_global_chat[-50:])
+        online = len(_global_clients)
+
+    await ws.send_json({"type": "history", "messages": history, "online": online})
+    await _broadcast_global({"type": "online", "online": online})
+
+    try:
+        while True:
+            msg = await ws.receive_json()
+            if not isinstance(msg, dict):
+                continue
+            event = msg.get("type")
+            if event == "ping":
+                await ws.send_json({"type": "pong", "serverTs": _now()})
+                continue
+            if event == "chat":
+                text = str(msg.get("text", "")).strip()[:500]
+                if not text:
+                    continue
+                sender = str(msg.get("name", display_name)).strip()[:64] or display_name
+                sender_user = (str(msg.get("username", clean_user or "")).strip().lstrip("@")[:32] or None)
+                item = {
+                    "id": secrets.token_hex(6),
+                    "clientId": cid,
+                    "name": sender,
+                    "username": sender_user,
+                    "text": text,
+                    "at": _now(),
+                }
+                async with _global_chat_lock:
+                    _global_chat.append(item)
+                    if len(_global_chat) > _MAX_GLOBAL_CHAT:
+                        del _global_chat[:-_MAX_GLOBAL_CHAT]
+                    _save_global_chat(_global_chat)
+                await _broadcast_global({"type": "chat", "message": item})
+    except WebSocketDisconnect:
+        pass
+    except Exception:
+        pass
+    finally:
+        async with _global_chat_lock:
+            if _global_clients.get(cid) is ws:
+                _global_clients.pop(cid, None)
+            online = len(_global_clients)
+        await _broadcast_global({"type": "online", "online": online})

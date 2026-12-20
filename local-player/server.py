@@ -9,6 +9,7 @@ import socket
 import threading
 import time
 import unicodedata
+from concurrent.futures import ThreadPoolExecutor, as_completed
 from urllib.parse import urlparse
 from urllib.parse import urlsplit
 
@@ -505,8 +506,11 @@ def title_stream(
     season: int = Query(default=0, ge=0, le=50),
     episode: int = Query(default=0, ge=0, le=100),
     translation: str = Query(default="", max_length=30),
+    fast: bool = False,
 ):
     try:
+        auto_mode = fast or translation in ("", "auto")
+        req_translation = "" if translation == "auto" else translation
         stream_key = (
             normalized(title),
             normalized(original),
@@ -514,7 +518,7 @@ def title_stream(
             serial,
             season,
             episode,
-            translation,
+            "auto" if auto_mode else req_translation,
         )
         now = time.monotonic()
         with _stream_cache_lock:
@@ -540,23 +544,54 @@ def title_stream(
 
         rezka = find_title(title, original, year, serial)
         info = title_payload(rezka)
-        if translation and translation not in {t["id"] for t in info["translations"]}:
+        if req_translation and req_translation not in {t["id"] for t in info["translations"]}:
             raise HTTPException(400, "Неизвестная озвучка")
         if serial:
             selected = next((s for s in info["seasons"] if s["number"] == season), None)
             if not selected or episode not in selected["episodes"]:
                 raise HTTPException(404, "Серия не найдена")
-            item = rezka.getStream(str(season), str(episode), translation=translation or None)
-            return save_stream_cache(stream_payload(item, serial, request))
-        candidates = [translation] if translation else []
+
+        candidates = [req_translation] if req_translation else []
         for t in info["translations"]:
             if t["id"] not in candidates:
                 candidates.append(t["id"])
+
+        def try_candidate(cand):
+            if serial:
+                item = rezka.getStream(str(season), str(episode), translation=cand or None)
+            else:
+                item = rezka.getStream(translation=cand or None)
+            payload = stream_payload(item, serial, request)
+            payload["translation"] = cand
+            return payload
+
+        # Race top candidates concurrently when auto/fast mode is requested
+        if auto_mode and len(candidates) > 1:
+            race = candidates[:5]
+            last_error = None
+            with ThreadPoolExecutor(max_workers=min(4, len(race))) as pool:
+                futures = {pool.submit(try_candidate, c): c for c in race}
+                for fut in as_completed(futures):
+                    try:
+                        result = fut.result()
+                        return save_stream_cache(result)
+                    except (FetchFailed, HTTPException) as exc:
+                        last_error = exc
+                        continue
+            if isinstance(last_error, HTTPException):
+                raise last_error
+            if isinstance(last_error, FetchFailed):
+                raise last_error
+            raise HTTPException(404, "Полное видео не найдено")
+
+        # Strict requested translation for series
+        if serial and req_translation:
+            return save_stream_cache(try_candidate(req_translation))
+
         last_error = None
         for candidate in candidates[:5]:
             try:
-                item = rezka.getStream(translation=candidate or None)
-                return save_stream_cache(stream_payload(item, serial, request))
+                return save_stream_cache(try_candidate(candidate))
             except (FetchFailed, HTTPException) as exc:
                 last_error = exc
                 continue

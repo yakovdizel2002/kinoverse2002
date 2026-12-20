@@ -27,6 +27,7 @@ import {
 } from "lucide-react";
 import { WatchPartyRoom, filmToPartyFilm } from "./WatchPartyRoom";
 import type { PartyFilm } from "./watchParty";
+import { HomeSidebar, FilmReviews } from "./HomeSidebar";
 import {
   films as originals,
   Film,
@@ -47,7 +48,7 @@ import {
 } from "./community";
 const catalog = [...originals, ...extra[0]],
   translated = [...englishFilms, ...extra[1]];
-const ruSections = ["Главная", "Поиск", "Каталог", "Моё", "Профиль", "Вместе"];
+const ruSections = ["Главная", "Поиск", "Каталог", "Моё", "Вместе", "Профиль"];
 const featured = [0, 20, 11, 3, 12];
 const popular = [1, 11, 5, 7, 15, 8, 13, 16, 19, 3, 4, 0];
 const ruLists = ["Хочу посмотреть", "Избранное", "Просмотрено"] as const;
@@ -100,6 +101,21 @@ function Score({ film }: { film: Film }) {
     <span className="score">
       <Star size={15} fill="currentColor" />
       {film[5] ? film[5].toFixed(1) : "—"}
+    </span>
+  );
+}
+function UserScore({
+  film,
+  scores,
+}: {
+  film: Film;
+  scores: Record<string, [number, number]> | null;
+}) {
+  const [sum, count] = scores?.[aliases[film[0]] || film[0]] || [0, 0];
+  const val = count ? (sum / count).toFixed(1) : "10";
+  return (
+    <span className="score userScore" title="WCinema">
+      <b>W</b> {val}
     </span>
   );
 }
@@ -172,7 +188,7 @@ export default function App() {
     more(36);
   }, [kind, year, genre, country, sort, tab, mode, q, en]);
   const sections = en
-    ? ["Home", "Search", "Catalog", "Library", "Profile", "Together"]
+    ? ["Home", "Search", "Catalog", "Library", "Together", "Profile"]
     : ruSections;
   const [partyCode, setPartyCode] = useState("");
   const [partyFilm, setPartyFilm] = useState<PartyFilm | null>(null);
@@ -181,7 +197,7 @@ export default function App() {
       const code = new URLSearchParams(window.location.search).get("party");
       if (code) {
         setPartyCode(code.trim().toUpperCase());
-        navigate(5);
+        navigate(4);
       }
     } catch {}
   }, []);
@@ -411,7 +427,10 @@ export default function App() {
         <button className="card" onClick={() => open(f)}>
           <div className="poster">
             <img {...artwork(f)} alt="" />
-            <Score film={f} />
+            <div className="scorePair">
+              <Score film={f} />
+              <UserScore film={f} scores={scores} />
+            </div>
             {watched && (
               <>
                 <span className="watchBadge">
@@ -517,7 +536,7 @@ export default function App() {
     );
   }
   const marked =
-    tab !== 4
+    tab !== 5
       ? []
       : films
           .filter((f) => note(f).rating || note(f).review)
@@ -541,7 +560,7 @@ export default function App() {
           Cinema
         </button>
         <nav>
-          {[House, Search, LayoutGrid, Bookmark, UserRound, Users].map((Icon, i) => (
+          {[House, Search, LayoutGrid, Bookmark, Users, UserRound].map((Icon, i) => (
             <button
               key={i}
               className={tab === i ? "current" : ""}
@@ -582,29 +601,38 @@ export default function App() {
           </p>
         )}
         {tab === 0 ? (
-          <>
-            <div className="hero">
-              <img
-                key={slide}
-                className="scene"
-                fetchPriority="high"
-                {...artwork(hero, true)}
-                alt=""
-              />
-              <div className="intro">
-                <div className="label">
-                  <Flame size={17} fill="currentColor" />{" "}
-                  {t("В ЦЕНТРЕ ВНИМАНИЯ", "IN THE SPOTLIGHT")}
-                </div>
-                <h1>{hero[1]}</h1>
-                <div className="meta">
-                  <Score film={hero} />
-                  {hero[2]}
-                  <i />
-                  {hero[4]}
-                  <i />
-                  {hero[6]}
-                </div>
+          <div className="homeLayout">
+            <HomeSidebar
+              account={account}
+              films={films}
+              t={t}
+              open={open}
+              revision={revision}
+            />
+            <div className="homeMain">
+              <div className="hero">
+                <img
+                  key={slide}
+                  className="scene"
+                  fetchPriority="high"
+                  {...artwork(hero, true)}
+                  alt=""
+                />
+                <div className="intro">
+                  <div className="label">
+                    <Flame size={17} fill="currentColor" />{" "}
+                    {t("В ЦЕНТРЕ ВНИМАНИЯ", "IN THE SPOTLIGHT")}
+                  </div>
+                  <h1>{hero[1]}</h1>
+                  <div className="meta">
+                    <Score film={hero} />
+                    <UserScore film={hero} scores={scores} />
+                    {hero[2]}
+                    <i />
+                    {hero[4]}
+                    <i />
+                    {hero[6]}
+                  </div>
                 <p>{hero[7]}</p>
                 <div className="actions">
                   <button className="primary" onClick={() => open(hero)}>
@@ -644,7 +672,7 @@ export default function App() {
                   <h2>{t("Продолжить просмотр", "Continue watching")}</h2>
                   <button
                     onClick={() => {
-                      navigate(4);
+                      navigate(5);
                       showHistory(true);
                     }}
                   >
@@ -673,7 +701,8 @@ export default function App() {
               t("Для всей семьи", "Family picks"),
               [9, 18, 12, 4, 6, 15].map((i) => films[i]),
             )}
-          </>
+            </div>
+          </div>
         ) : (
           <>
             <h1>
@@ -696,7 +725,7 @@ export default function App() {
                 )}
                 {relatedShelf}
               </>
-            ) : tab === 5 ? (
+            ) : tab === 4 ? (
               <WatchPartyRoom
                 account={account}
                 films={films}
@@ -708,7 +737,7 @@ export default function App() {
                   setPartyFilm(null);
                 }}
               />
-            ) : tab === 4 ? (
+            ) : tab === 5 ? (
               <>
                 <div className="authHeader">
                   <Author person={account || { name: t("Гость", "Guest") }} />
@@ -792,6 +821,7 @@ export default function App() {
                   key={key + ":" + revision}
                   {...common}
                   account={account}
+                  onlyMine
                   local={
                     <>
                       {marked.length === 0 && (
@@ -1110,7 +1140,7 @@ export default function App() {
                     onClick={() => {
                       setPartyFilm(filmToPartyFilm(movie));
                       open(null);
-                      navigate(5);
+                      navigate(4);
                     }}
                   >
                     <Users size={16} />
@@ -1152,6 +1182,13 @@ export default function App() {
                 ) : !movie[10] ? (
                   <Cast {...common} film={movie} />
                 ) : null}
+                <FilmReviews
+                  filmId={movie[0]}
+                  aliasId={aliases[movie[0]]}
+                  t={t}
+                  en={en}
+                  revision={revision}
+                />
                 {!account ? (
                   <div className="join">
                     <p>
@@ -1166,7 +1203,7 @@ export default function App() {
                         className="primary"
                         onClick={() => {
                           open(null);
-                          navigate(4);
+                          navigate(5);
                         }}
                       >
                         {t("Войти / Регистрация", "Sign in / Sign up")}
@@ -1206,7 +1243,7 @@ export default function App() {
                           ).trim(),
                         });
                         open(null);
-                        navigate(4);
+                        navigate(5);
                       }}
                     >
                       <textarea
@@ -1232,7 +1269,7 @@ export default function App() {
                           done={() => {
                             refresh((x) => x + 1);
                             open(null);
-                            navigate(4);
+                            navigate(5);
                           }}
                         />
                       )}

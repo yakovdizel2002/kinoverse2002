@@ -125,6 +125,9 @@ export function WatchPartyRoom({
   const chatListRef = useRef<HTMLDivElement>(null);
   const pendingStateRef = useRef<PartyState | null>(null);
   const suppressRef = useRef(false);
+  const resumeAfterSeekRef = useRef(false);
+  const draggingRef = useRef(false);
+  const seekCommitTimerRef = useRef<number | null>(null);
   const chatOpenRef = useRef(chatOpen);
   chatOpenRef.current = chatOpen;
 
@@ -153,8 +156,31 @@ export function WatchPartyRoom({
     if (!v || !c) return;
     suppressRef.current = true;
     try {
-      c.applyStateToVideo(v, state, 1.2);
-      setCurrentTime(v.currentTime || state.position || 0);
+      const expected = c.computeExpectedPosition(state);
+      const needsSeek =
+        Number.isFinite(v.duration) &&
+        expected <= v.duration &&
+        Math.abs(v.currentTime - expected) > 1.2;
+
+      if (Math.abs(v.playbackRate - (state.playbackRate || 1)) > 0.01) {
+        v.playbackRate = state.playbackRate || 1;
+      }
+
+      if (needsSeek) {
+        // Pause before seeking so audio never runs ahead of a frozen video frame.
+        resumeAfterSeekRef.current = Boolean(state.playing);
+        if (!v.paused) v.pause();
+        v.currentTime = expected;
+        setCurrentTime(expected);
+      } else {
+        resumeAfterSeekRef.current = false;
+        if (state.playing && v.paused) {
+          v.play().catch(() => {});
+        } else if (!state.playing && !v.paused) {
+          v.pause();
+        }
+        setCurrentTime(v.currentTime || state.position || 0);
+      }
     } finally {
       window.setTimeout(() => {
         suppressRef.current = false;
@@ -336,11 +362,11 @@ export function WatchPartyRoom({
               ? film.episode || 0
               : epList[0] || 1
             : 0;
-        const nextTr =
+        const hasExplicitTr = Boolean(
           film.translation &&
-          info.translations.some((tr) => tr.id === film.translation)
-            ? film.translation
-            : info.translations[0]?.id || "";
+            info.translations.some((tr) => tr.id === film.translation),
+        );
+        const nextTr = hasExplicitTr ? film.translation || "" : "auto";
 
         const q = new URLSearchParams({
           title: film.title,
@@ -350,14 +376,20 @@ export function WatchPartyRoom({
           season: String(nextSeason),
           episode: String(nextEp),
           translation: nextTr,
+          ...(hasExplicitTr ? {} : { fast: "true" }),
         });
         const sres = await fetch(`${playerApi}/api/stream?${q}`);
         if (!sres.ok) throw new Error(t("Видео пока недоступно", "Video unavailable"));
-        const sdata: { streams: { url: string }[] } = await sres.json();
+        const sdata: { streams: { url: string }[]; translation?: string } = await sres.json();
         const url = sdata.streams?.[0]?.url || "";
         if (!url) throw new Error(t("Видео пока недоступно", "Video unavailable"));
         if (!cancelled) {
           setStreamUrl(url);
+          if (!hasExplicitTr && sdata.translation) {
+            setFilm((prev) =>
+              prev && prev.id === film.id ? { ...prev, translation: sdata.translation } : prev,
+            );
+          }
         }
       } catch (err) {
         if (!cancelled) {
@@ -399,11 +431,28 @@ export function WatchPartyRoom({
     }
   };
 
-  const handleSeek = (next: number) => {
+  const commitSeek = (next: number) => {
+    if (seekCommitTimerRef.current !== null) {
+      window.clearTimeout(seekCommitTimerRef.current);
+      seekCommitTimerRef.current = null;
+    }
     const v = videoRef.current;
     setCurrentTime(next);
-    if (v) v.currentTime = next;
+    if (v) {
+      resumeAfterSeekRef.current = !v.paused || playing;
+      if (!v.paused) v.pause();
+      v.currentTime = next;
+    }
     clientRef.current?.seek(next);
+  };
+
+  const handleSeek = (next: number) => {
+    setCurrentTime(next);
+    if (draggingRef.current) return;
+    if (seekCommitTimerRef.current !== null) {
+      window.clearTimeout(seekCommitTimerRef.current);
+    }
+    seekCommitTimerRef.current = window.setTimeout(() => commitSeek(next), 180);
   };
 
   const handleRate = (next: number) => {
@@ -649,12 +698,22 @@ export function WatchPartyRoom({
               if (pendingStateRef.current) applyRemoteState(pendingStateRef.current);
             }}
             onTimeUpdate={() => {
-              if (!suppressRef.current && videoRef.current) {
+              if (!suppressRef.current && !draggingRef.current && videoRef.current) {
                 setCurrentTime(videoRef.current.currentTime);
               }
             }}
+            onSeeked={() => {
+              const v = videoRef.current;
+              if (!v) return;
+              if (resumeAfterSeekRef.current) {
+                resumeAfterSeekRef.current = false;
+                v.play().catch(() => {});
+              }
+            }}
             onPlay={() => setPlaying(true)}
-            onPause={() => setPlaying(false)}
+            onPause={() => {
+              if (!resumeAfterSeekRef.current) setPlaying(false);
+            }}
           />
         ) : (
           <div className="wpEmptyStage">
@@ -728,6 +787,17 @@ export function WatchPartyRoom({
             max={duration || 1}
             step={0.5}
             value={Math.min(currentTime, duration || 1)}
+            onPointerDown={() => {
+              draggingRef.current = true;
+            }}
+            onPointerUp={(e) => {
+              draggingRef.current = false;
+              commitSeek(Number((e.target as HTMLInputElement).value));
+            }}
+            onTouchEnd={(e) => {
+              draggingRef.current = false;
+              commitSeek(Number((e.target as HTMLInputElement).value));
+            }}
             onChange={(e) => handleSeek(Number(e.target.value))}
           />
           <div className="wpCtrlRow">
