@@ -233,6 +233,12 @@ export default function CinemaPlayer({
     document.addEventListener("visibilitychange", visibility);
     return () => {
       flush();
+      // Removing a video from the DOM does not reliably stop an open range request.
+      if (!v.isConnected) {
+        v.pause();
+        v.removeAttribute("src");
+        v.load();
+      }
       window.removeEventListener("pagehide", flush);
       document.removeEventListener("visibilitychange", visibility);
     };
