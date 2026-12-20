@@ -16,14 +16,22 @@ import httpx
 
 from fastapi import FastAPI, HTTPException, Query, Request
 from fastapi.responses import JSONResponse, Response, StreamingResponse
+from starlette.background import BackgroundTask
 from fastapi.middleware.cors import CORSMiddleware
 from HdRezkaApi import HdRezkaApi
 from HdRezkaApi.search import HdRezkaSearch
 from HdRezkaApi.types import Movie, TVSeries
 from HdRezkaApi.errors import FetchFailed
 import requests
+from requests.adapters import HTTPAdapter
 import HdRezkaApi.api as rezka_api
 import HdRezkaApi.search as rezka_search
+
+
+_rezka_session = requests.Session()
+_rezka_adapter = HTTPAdapter(pool_connections=16, pool_maxsize=32)
+_rezka_session.mount("https://", _rezka_adapter)
+_rezka_session.mount("http://", _rezka_adapter)
 
 
 class TimedRequests:
@@ -33,7 +41,7 @@ class TimedRequests:
         proxy = os.getenv("REZKA_PROXY_URL")
         if proxy:
             kwargs["proxies"] = {"http": proxy, "https": proxy}
-        return requests.get(*args, **kwargs)
+        return _rezka_session.get(*args, **kwargs)
 
     @staticmethod
     def post(*args, **kwargs):
@@ -41,7 +49,7 @@ class TimedRequests:
         proxy = os.getenv("REZKA_PROXY_URL")
         if proxy:
             kwargs["proxies"] = {"http": proxy, "https": proxy}
-        return requests.post(*args, **kwargs)
+        return _rezka_session.post(*args, **kwargs)
 
 
 rezka_api.requests = TimedRequests
@@ -91,7 +99,41 @@ _video_tokens = {}
 _video_lock = threading.Lock()
 _VIDEO_TOKEN_TTL = 4 * 3600
 _VIDEO_TOKEN_MAX = 200
-_VIDEO_CHUNK_SIZE = 256 * 1024
+_VIDEO_CHUNK_SIZE = 64 * 1024
+_TITLE_CACHE_TTL = 3600
+_STREAM_CACHE_TTL = 1800
+_STREAM_CACHE_MAX = 300
+_stream_cache = {}
+_stream_cache_lock = threading.Lock()
+_video_client = None
+
+_duration_session = requests.Session()
+_duration_adapter = HTTPAdapter(pool_connections=16, pool_maxsize=32)
+_duration_session.mount("https://", _duration_adapter)
+_duration_session.mount("http://", _duration_adapter)
+
+
+def get_video_client():
+    global _video_client
+    if _video_client is None:
+        _video_client = httpx.AsyncClient(
+            follow_redirects=True,
+            limits=httpx.Limits(
+                max_connections=100,
+                max_keepalive_connections=32,
+                keepalive_expiry=60.0,
+            ),
+            timeout=httpx.Timeout(connect=10.0, read=25.0, write=25.0, pool=10.0),
+        )
+    return _video_client
+
+
+@app.on_event("shutdown")
+async def _close_video_client():
+    global _video_client
+    if _video_client is not None:
+        await _video_client.aclose()
+        _video_client = None
 
 
 def proxy_video_enabled():
@@ -312,7 +354,7 @@ def fix_translators(rezka):
 def find_title(title, original, year, serial):
     key = (normalized(title), normalized(original), year, serial)
     cached = _title_cache.get(key)
-    if cached and time.monotonic() - cached[1] < 300:
+    if cached and time.monotonic() - cached[1] < _TITLE_CACHE_TTL:
         return cached[0]
     origin = os.getenv("REZKA_ORIGIN", "https://rezka.ag/")
     targets = {normalized_title_match(title), normalized_title_match(original)} - {""}
@@ -454,6 +496,37 @@ def title_stream(
     translation: str = Query(default="", max_length=30),
 ):
     try:
+        stream_key = (
+            normalized(title),
+            normalized(original),
+            year,
+            serial,
+            season,
+            episode,
+            translation,
+        )
+        now = time.monotonic()
+        with _stream_cache_lock:
+            cached_stream = _stream_cache.get(stream_key)
+            if cached_stream and now - cached_stream[1] < _STREAM_CACHE_TTL:
+                cached_payload = cached_stream[0]
+                if not proxy_video_enabled():
+                    return cached_payload
+                # Verify proxy token is still alive before returning cached payload
+                cached_url = cached_payload["streams"][0]["url"]
+                m_tok = re.search(r"/api/video/([^/]+)\.mp4$", cached_url)
+                if m_tok and get_video_url(m_tok.group(1)):
+                    return cached_payload
+                _stream_cache.pop(stream_key, None)
+
+        def save_stream_cache(payload):
+            with _stream_cache_lock:
+                if len(_stream_cache) >= _STREAM_CACHE_MAX:
+                    oldest = min(_stream_cache, key=lambda k: _stream_cache[k][1])
+                    _stream_cache.pop(oldest, None)
+                _stream_cache[stream_key] = (payload, time.monotonic())
+            return payload
+
         rezka = find_title(title, original, year, serial)
         info = title_payload(rezka)
         if translation and translation not in {t["id"] for t in info["translations"]}:
@@ -463,7 +536,7 @@ def title_stream(
             if not selected or episode not in selected["episodes"]:
                 raise HTTPException(404, "Серия не найдена")
             item = rezka.getStream(str(season), str(episode), translation=translation or None)
-            return stream_payload(item, serial, request)
+            return save_stream_cache(stream_payload(item, serial, request))
         candidates = [translation] if translation else []
         for t in info["translations"]:
             if t["id"] not in candidates:
@@ -472,7 +545,7 @@ def title_stream(
         for candidate in candidates[:5]:
             try:
                 item = rezka.getStream(translation=candidate or None)
-                return stream_payload(item, serial, request)
+                return save_stream_cache(stream_payload(item, serial, request))
             except (FetchFailed, HTTPException) as exc:
                 last_error = exc
                 continue
@@ -494,7 +567,7 @@ def video_duration(url):
 
     def read(start, count):
         nonlocal final_url
-        response = requests.get(
+        response = _duration_session.get(
             final_url,
             headers={"Range": f"bytes={start}-{start + count - 1}"},
             timeout=8,
@@ -508,10 +581,13 @@ def video_duration(url):
             raise ValueError("Video size is unavailable")
         return response.content, int(match.group(1))
 
-    first, total = read(0, 64)
+    first, total = read(0, 65536)
     offset = 0
     for _ in range(16):
-        header = first[offset:offset + 16] if offset + 16 <= len(first) else read(offset, 16)[0]
+        if offset + 16 <= len(first):
+            header = first[offset:offset + 16]
+        else:
+            header = read(offset, 16)[0]
         size = int.from_bytes(header[:4], "big")
         kind = header[4:8]
         if size == 1:
@@ -521,7 +597,8 @@ def video_duration(url):
         if size < 8 or offset + size > total:
             raise ValueError("Invalid MP4 box")
         if kind == b"moov":
-            block, _ = read(offset, min(size, 4096))
+            end = offset + min(size, 4096)
+            block = first[offset:end] if end <= len(first) else read(offset, min(size, 4096))[0]
             position = block.find(b"mvhd") - 4
             if position < 0:
                 raise ValueError("MP4 duration is unavailable")
@@ -574,7 +651,7 @@ def stream_payload(item, serial=False, request=None):
 def _proxy_response_headers(upstream):
     headers = {
         "Accept-Ranges": "bytes",
-        "Cache-Control": "private, max-age=3600",
+        "Cache-Control": "no-transform",
     }
     for name in ("Content-Type", "Content-Length", "Content-Range"):
         value = upstream.headers.get(name)
@@ -585,7 +662,7 @@ def _proxy_response_headers(upstream):
 
 
 @app.api_route("/api/video/{token}.mp4", methods=["GET", "HEAD"])
-def proxy_video(token: str, request: Request):
+async def proxy_video(token: str, request: Request):
     url = get_video_url(token)
     if not url:
         raise HTTPException(404, "Ссылка на видео устарела")
@@ -595,40 +672,67 @@ def proxy_video(token: str, request: Request):
         upstream_headers["Range"] = range_header
     elif request.method == "HEAD":
         upstream_headers["Range"] = "bytes=0-0"
+
+    client = get_video_client()
+    started = time.monotonic()
+    req = client.build_request("GET", url, headers=upstream_headers)
     try:
-        upstream = requests.get(
-            url,
-            headers=upstream_headers,
-            stream=True,
-            timeout=(10, 30),
-            allow_redirects=True,
+        upstream = await client.send(req, stream=True)
+    except httpx.HTTPError as exc:
+        _player_log.warning(
+            "video proxy connect error host=%s range=%s err=%s",
+            urlsplit(url).hostname,
+            range_header or "-",
+            type(exc).__name__,
         )
-    except requests.RequestException as exc:
         raise HTTPException(502, "Не удалось подключиться к видеопотоку") from exc
 
     if upstream.status_code not in (200, 206, 416):
         status = upstream.status_code
-        upstream.close()
+        await upstream.aclose()
+        _player_log.warning(
+            "video proxy bad status=%s host=%s range=%s",
+            status,
+            urlsplit(url).hostname,
+            range_header or "-",
+        )
         raise HTTPException(502, f"Видеопоток недоступен ({status})")
 
     headers = _proxy_response_headers(upstream)
+    elapsed_ms = round((time.monotonic() - started) * 1000)
+    if elapsed_ms > 1500:
+        _player_log.info(
+            "video proxy slow ttfb=%sms status=%s host=%s range=%s",
+            elapsed_ms,
+            upstream.status_code,
+            urlsplit(url).hostname,
+            range_header or "-",
+        )
     if request.method == "HEAD":
-        upstream.close()
+        await upstream.aclose()
         return Response(status_code=200, headers=headers)
 
-    def iter_bytes():
+    async def iter_bytes():
         try:
-            for chunk in upstream.iter_content(chunk_size=_VIDEO_CHUNK_SIZE):
+            async for chunk in upstream.aiter_bytes(chunk_size=_VIDEO_CHUNK_SIZE):
                 if chunk:
                     yield chunk
+        except httpx.HTTPError as exc:
+            _player_log.warning(
+                "video proxy stream error host=%s range=%s err=%s",
+                urlsplit(url).hostname,
+                range_header or "-",
+                type(exc).__name__,
+            )
         finally:
-            upstream.close()
+            await upstream.aclose()
 
     return StreamingResponse(
         iter_bytes(),
         status_code=upstream.status_code,
         headers=headers,
         media_type=headers.get("Content-Type", "video/mp4"),
+        background=BackgroundTask(upstream.aclose),
     )
 
 
