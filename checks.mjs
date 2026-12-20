@@ -47,7 +47,7 @@ const officeCard=render(h(CardPlayback,{film:office,en:false,profile:'guest'}))
 assert.match(officeCard,/Часть 1/)
 assert.match(officeCard,/Часть 2/)
 assert.match(officeCard,/https:\/\/rutube\.ru\/video\/fa06aec18ca79638784e8a3e6202c099\//)
-assert.doesNotMatch(officeCard,/<iframe/) // defer loading until user selects a part
+assert.doesNotMatch(officeCard,/<iframe/) // External links must never embed a third-party player
 const fallback=render(h(CardPlayback,{film:['m61293','Test'],en:false,profile:'guest'}))
 assert.match(fallback,/catalogPlayer.*Смотреть/)
 assert.doesNotMatch(fallback,/<iframe|<video/)
@@ -63,6 +63,8 @@ for(const r of rows){
 }
 const anime=render(h(CardPlayback,{film:['t31910','Наруто'],en:false,profile:'guest'}))
 assert.match(anime,/Серия 5/)
+assert.match(anime,/catalogPlayer.*Смотреть/)
+assert.doesNotMatch(anime,/play\/embed|<iframe/)
 assert.doesNotMatch(anime,/Мосфильм|<iframe/)
 assert.equal(playbackFor('t46260'),undefined)
 console.log(rows.length,'RU titles',videoIds.length,'videos')

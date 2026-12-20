@@ -777,13 +777,13 @@ form small {
   background: black;
   border-radius: 14px;
 }
-.player .providerFrame {
-  display: block;
-  width: 100%;
-  aspect-ratio: 16 / 9;
-  border: 0;
-  background: black;
-  border-radius: 14px;
+.player + details {
+  margin-top: 12px;
+  font-size: 12px;
+  color: #b6b2c5;
+}
+.player + details summary {
+  cursor: pointer;
 }
 .player .primary {
   width: 100%;

@@ -1,3 +1,4 @@
+import CinemaPlayer from "./CinemaPlayer";
 import { useEffect, useState, useRef } from "react";
 import { Play, ChevronLeft } from "lucide-react";
 import { apiURL, communityURL } from "./endpoints";
@@ -249,7 +250,6 @@ export function playbackFor(id: string) {
   const chapters = rutubeSources[id];
   return chapters?.map((part) => ({
     page: "https://rutube.ru/video/" + part + "/",
-    embed: "https://rutube.ru/play/embed/" + part + "/",
   }));
 }
 
@@ -265,7 +265,15 @@ const playerApi =
     ? "http://127.0.0.1:8000"
     : "/player-api";
 
-export function CatalogPlayer({ film, en }: { film: Film; en: boolean }) {
+export function CatalogPlayer({
+  film,
+  en,
+  profile,
+}: {
+  film: Film;
+  en: boolean;
+  profile: string;
+}) {
   const [data, setData] = useState<CatalogData | null>(null);
   const [active, setActive] = useState(false);
   const [season, setSeason] = useState(0);
@@ -452,9 +460,19 @@ export function CatalogPlayer({ film, en }: { film: Film; en: boolean }) {
             </p>
           )}
           {stream && (
-            <video
+            <CinemaPlayer
+              en={en}
+              caption={
+                film[1] + (episode ? " · S" + season + " E" + episode : "")
+              }
+              resumeKey={JSON.stringify([
+                "wc-position",
+                profile,
+                film[0],
+                season,
+                episode,
+              ])}
               key={stream}
-              controls
               autoPlay
               playsInline
               src={stream}
@@ -485,75 +503,6 @@ export function canWatch(film: Film) {
   return true;
 }
 
-export function RutubePlayer({
-  id,
-  chapters,
-  title,
-  en,
-}: {
-  id: string;
-  chapters: NonNullable<ReturnType<typeof playbackFor>>;
-  title: string;
-  en: boolean;
-}) {
-  const [chapter, choose] = useState<number | null>(null);
-  const selected = chapters[chapter ?? 0];
-  const label = (index: number) =>
-    id.startsWith("t")
-      ? (en ? "Episode " : "Серия ") + (index + 1)
-      : chapters.length === 1
-        ? en
-          ? "Watch"
-          : "Смотреть"
-        : (en ? "Part " : "Часть ") + (index + 1);
-  return (
-    <div className="player">
-      <div className="chips">
-        {chapters.map((part, i) => (
-          <button
-            key={part.page}
-            className={
-              chapters.length === 1 ? "primary" : chapter === i ? "on" : ""
-            }
-            aria-pressed={chapter === i}
-            onClick={() => choose(i)}
-          >
-            <Play size={17} /> {label(i)}
-          </button>
-        ))}
-      </div>
-      {chapter !== null && (
-        <iframe
-          key={selected.embed}
-          referrerPolicy="strict-origin-when-cross-origin"
-          className="providerFrame"
-          src={selected.embed}
-          title={title + (chapters.length > 1 ? " · " + label(chapter) : "")}
-          allow="autoplay; fullscreen; picture-in-picture; encrypted-media"
-          allowFullScreen
-        />
-      )}
-      <small>
-        {id === "t31910"
-          ? en
-            ? "Russian version listed · Audio unverified"
-            : "Заявлена русская версия · Озвучка не проверена"
-          : id === "t5904"
-            ? en
-              ? "Russian · Gorky Film Studio"
-              : "Русский · Киностудия Горького"
-            : en
-              ? "Original Russian audio · Mosfilm"
-              : "Русский · Мосфильм"}{" "}
-        · {en ? "Availability varies by region" : "Доступ зависит от региона"} ·{" "}
-        <a target="_blank" rel="noopener noreferrer" href={selected.page}>
-          {en ? "Open on RUTUBE" : "Открыть на RUTUBE"}
-        </a>
-      </small>
-    </div>
-  );
-}
-
 export function CardPlayback({
   film,
   en,
@@ -564,12 +513,36 @@ export function CardPlayback({
   profile: string;
 }) {
   const chapters = playbackFor(film[0]);
-  return chapters ? (
-    <RutubePlayer id={film[0]} chapters={chapters} title={film[1]} en={en} />
-  ) : sources[film[0]] ? (
+  return sources[film[0]] ? (
     <Player film={film} en={en} profile={profile} />
   ) : (
-    <CatalogPlayer film={film} en={en} />
+    <>
+      <CatalogPlayer film={film} en={en} profile={profile} />
+      {chapters && (
+        <details>
+          <summary>{en ? "External links" : "Внешние ссылки"}</summary>
+          <div className="chips">
+            {chapters.map((c, i) => (
+              <a
+                key={c.page}
+                href={c.page}
+                target="_blank"
+                rel="noopener noreferrer"
+              >
+                {film[0].startsWith("t")
+                  ? en
+                    ? "Episode "
+                    : "Серия "
+                  : en
+                    ? "Part "
+                    : "Часть "}
+                {i + 1}
+              </a>
+            ))}
+          </div>
+        </details>
+      )}
+    </>
   );
 }
 
@@ -602,9 +575,9 @@ export function Player({
   return (
     <div className="player">
       {playing ? (
-        <video
-          aria-label={title}
-          controls
+        <CinemaPlayer
+          en={en}
+          caption={title}
           playsInline
           autoPlay
           preload="metadata"
