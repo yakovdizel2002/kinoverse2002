@@ -18,6 +18,7 @@ import {
 } from "lucide-react";
 import { Film, artwork } from "./data";
 import { Account } from "./community";
+import { EmojiPicker, UserHandleLink } from "./EmojiPicker";
 import {
   PartyChatMessage,
   PartyFilm,
@@ -897,13 +898,17 @@ export function WatchPartyRoom({
               ) : (
                 chat.map((m) => (
                   <div key={m.id} className="wpChatMsg">
-                    <b>{m.name}</b>
+                    <UserHandleLink name={m.name} username={m.username} />
                     <span>{m.text}</span>
                   </div>
                 ))
               )}
             </div>
             <form className="wpChatForm" onSubmit={sendChatMessage}>
+              <EmojiPicker
+                onPick={(emoji) => setChatText((prev) => `${prev}${emoji}`)}
+                label={t("Смайлики", "Emojis")}
+              />
               <input
                 type="text"
                 maxLength={500}

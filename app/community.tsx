@@ -4,6 +4,7 @@ import { roles, knownFor } from "./cast";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { Film, artwork } from "./data";
 import { credits, people } from "./cast";
+import { userProfileUrl } from "./EmojiPicker";
 type Person = { name: string; username?: string; photo?: string };
 export type Account = Person & {
   id: number;
@@ -554,15 +555,30 @@ function Portrait({ photo, name }: { photo?: string; name: string }) {
   );
 }
 export function Author({ person }: { person: Person }) {
-  return (
-    <div className="by">
+  const url = userProfileUrl(person.username);
+  const inner = (
+    <>
       <Portrait key={person.photo} {...person} />
       <div>
         <b>{person.name}</b>
         {person.username && <small>@{person.username}</small>}
       </div>
-    </div>
+    </>
   );
+  if (url) {
+    return (
+      <a
+        className="by userProfileLink"
+        href={url}
+        target="_blank"
+        rel="noopener noreferrer"
+        title={`Открыть профиль @${person.username?.replace(/^@+/, "")}`}
+      >
+        {inner}
+      </a>
+    );
+  }
+  return <div className="by">{inner}</div>;
 }
 export function Cast({ film, films, t, en, open }: Props & { film: Film }) {
   const [index, show] = useState<number | null>(null);

@@ -4,6 +4,7 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import { MessageSquare, Send, Star, Users } from "lucide-react";
 import { Film } from "./data";
 import { Account, api } from "./community";
+import { EmojiPicker, UserHandleLink } from "./EmojiPicker";
 
 type ChatMsg = {
   id: string;
@@ -204,16 +205,17 @@ export function HomeSidebar({
           ) : (
             messages.map((m) => (
               <div className="sideChatMsg" key={m.id}>
-                <b>
-                  {m.name}
-                  {m.username ? <small>@{m.username}</small> : null}
-                </b>
+                <UserHandleLink name={m.name} username={m.username} />
                 <span>{m.text}</span>
               </div>
             ))
           )}
         </div>
         <form className="sideChatForm" onSubmit={sendMessage}>
+          <EmojiPicker
+            onPick={(emoji) => setText((prev) => `${prev}${emoji}`)}
+            label={t("Смайлики", "Emojis")}
+          />
           <input
             type="text"
             maxLength={500}
@@ -250,9 +252,12 @@ export function HomeSidebar({
               return (
                 <div key={rowKey} className="sideReviewItem">
                   <div className="sideReviewTop">
-                    <b className="sideReviewUser">
-                      {displayHandle(r.wc_profiles, t("Гость", "Guest"))}
-                    </b>
+                    <UserHandleLink
+                      className="sideReviewUser"
+                      name={r.wc_profiles?.name || t("Гость", "Guest")}
+                      username={r.wc_profiles?.username}
+                      showAt
+                    />
                     {r.rating ? (
                       <span className="sideRowScore">{r.rating}/10</span>
                     ) : (
@@ -388,9 +393,16 @@ export function FilmReviews({
             value={guestText}
             onChange={(e) => setGuestText(e.target.value)}
           />
-          <button type="submit" className="wpBtn accent" disabled={busy || !guestText.trim()}>
-            {busy ? "…" : t("Опубликовать как Гость", "Post as Guest")}
-          </button>
+          <div className="guestReviewActions">
+            <EmojiPicker
+              onPick={(emoji) => setGuestText((prev) => `${prev}${emoji}`)}
+              label={t("Смайлики", "Emojis")}
+              up={false}
+            />
+            <button type="submit" className="wpBtn accent" disabled={busy || !guestText.trim()}>
+              {busy ? "…" : t("Опубликовать как Гость", "Post as Guest")}
+            </button>
+          </div>
           {msg && <small className="authError">{msg}</small>}
         </form>
       )}
@@ -403,7 +415,11 @@ export function FilmReviews({
         posts.map((p, i) => (
           <div className="filmReviewItem" key={p.id || `${p.updated_at}-${i}`}>
             <div className="filmReviewHead">
-              <b>{displayHandle(p.wc_profiles, t("Гость", "Guest"))}</b>
+              <UserHandleLink
+                name={p.wc_profiles?.name || t("Гость", "Guest")}
+                username={p.wc_profiles?.username}
+                showAt
+              />
               {p.rating ? <span className="filmReviewRate">★ {p.rating}/10</span> : null}
             </div>
             <p>{p.body}</p>

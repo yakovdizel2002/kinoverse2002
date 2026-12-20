@@ -35,6 +35,8 @@ type Props = VideoHTMLAttributes<HTMLVideoElement> & {
   resumeKey?: string;
   onStuck?: (video: HTMLVideoElement) => void;
   onPosition?: (position: number, duration: number, done: boolean) => void;
+  onNextEpisode?: () => void;
+  skipIntro?: boolean;
 };
 export default function CinemaPlayer({
   en,
@@ -42,6 +44,8 @@ export default function CinemaPlayer({
   resumeKey,
   onPosition,
   onStuck,
+  onNextEpisode,
+  skipIntro = false,
   ...props
 }: Props) {
   const video = useRef<HTMLVideoElement>(null),
@@ -111,12 +115,27 @@ export default function CinemaPlayer({
     };
   }, [mode]);
   useEffect(() => {
+    retried.current = false;
+    recoverAt.current = null;
+    setStuck(false);
     const v = video.current;
     if (v && props.autoPlay) void v.play().catch(() => wait(false));
   }, [props.src, props.autoPlay]);
   const recoverAt = useRef<number | null>(null);
   const retried = useRef(false);
   const [stuck, setStuck] = useState(false);
+  const [autoNextLeft, setAutoNextLeft] = useState<number | null>(null);
+  const autoNextTimer = useRef<ReturnType<typeof setInterval> | undefined>(undefined);
+  const cancelAutoNext = () => {
+    if (autoNextTimer.current) {
+      clearInterval(autoNextTimer.current);
+      autoNextTimer.current = undefined;
+    }
+    setAutoNextLeft(null);
+  };
+  useEffect(() => {
+    return () => cancelAutoNext();
+  }, [props.src]);
   function reconnect() {
     const v = video.current!;
     recoverAt.current = recoverAt.current ?? v.currentTime;
@@ -419,6 +438,20 @@ export default function CinemaPlayer({
           checkpoint(e.currentTarget, true);
           save(0);
           started.current = false;
+          if (onNextEpisode) {
+            cancelAutoNext();
+            let left = 5;
+            setAutoNextLeft(left);
+            autoNextTimer.current = setInterval(() => {
+              left -= 1;
+              if (left <= 0) {
+                cancelAutoNext();
+                onNextEpisode();
+              } else {
+                setAutoNextLeft(left);
+              }
+            }, 1000);
+          }
           props.onEnded?.(e);
         }}
         onProgress={progress}
@@ -438,6 +471,37 @@ export default function CinemaPlayer({
         }}
       />
       <div className="wcCaption">{caption}</div>
+      {skipIntro && playing && duration > 120 && time >= 5 && time < 120 && (
+        <button
+          type="button"
+          className="wcSkipIntro"
+          onClick={() => seek(time + 85)}
+        >
+          {t("Пропустить интро +85с", "Skip intro +85s")}
+        </button>
+      )}
+      {autoNextLeft !== null && onNextEpisode && (
+        <div className="wcAutoNext" role="status">
+          <span>
+            {t(
+              `Следующая серия через ${autoNextLeft} сек…`,
+              `Next episode in ${autoNextLeft}s…`,
+            )}
+          </span>
+          <button
+            type="button"
+            onClick={() => {
+              cancelAutoNext();
+              onNextEpisode();
+            }}
+          >
+            {t("Смотреть сейчас", "Play now")}
+          </button>
+          <button type="button" onClick={cancelAutoNext}>
+            {t("Отмена", "Cancel")}
+          </button>
+        </div>
+      )}
       {stuck ? (
         <button type="button" className="wcRetry" onClick={reconnect}>
           {t("Переподключиться", "Reconnect")}
