@@ -307,3 +307,13 @@ dialog:has(.wcScreen[data-view="wide"]) {
     font-size: 10px;
   }
 }
+
+.wcScreen .wcEnableSound {
+  position: absolute;
+  top: 10px;
+  right: 12px;
+  z-index: 3;
+  gap: 6px;
+  padding: 0 12px;
+  background: #161424ed;
+}

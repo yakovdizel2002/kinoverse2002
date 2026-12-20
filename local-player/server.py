@@ -59,7 +59,7 @@ def _submit(fn, *args):
 def _singleflight(fn):
     @wraps(fn)
     def wrapped(request, **params):
-        key = (str(request.base_url), tuple(sorted(params.items())))
+        key = (fn, str(request.base_url), tuple(sorted(params.items())))
         with _flights_lock:
             owner = key not in _flights
             future = _flights.setdefault(key, Future())
@@ -503,11 +503,22 @@ def find_title(title, original, year, serial):
         return cached[0]
     origin = os.getenv("REZKA_ORIGIN", "https://rezka.ag/")
     targets = {normalized_title_match(title), normalized_title_match(original)} - {""}
+    visited = set()
+
+    def priority(item):
+        exact = normalized_title_match(item.get("title") or "") in targets
+        year_hint = bool(year and str(year) in item["url"])
+        return (not exact, not year_hint)
+
     for query in dict.fromkeys((original, title)):
         if not query:
             continue
         results = HdRezkaSearch(origin)(query)
-        for item in results[:8]:
+        # Sort cheap search hints first. Still verify type, year and aliases on the page.
+        for item in sorted(results[:8], key=priority):
+            if item["url"] in visited:
+                continue
+            visited.add(item["url"])
             try:
                 rezka = HdRezkaApi(item["url"])
                 if not rezka.ok or rezka.type != (TVSeries if serial else Movie):
@@ -618,7 +629,9 @@ def title_payload(rezka):
 
 
 @app.get("/api/title")
+@_singleflight
 def title_info(
+    request: Request,
     title: str = Query(min_length=1, max_length=150),
     original: str = Query(default="", max_length=150),
     year: int = Query(default=0, ge=0, le=2100),
@@ -641,7 +654,7 @@ def title_stream(
     year: int = Query(default=0, ge=0, le=2100),
     serial: bool = False,
     season: int = Query(default=0, ge=0, le=50),
-    episode: int = Query(default=0, ge=0, le=100),
+    episode: int = Query(default=0, ge=0, le=10000),
     translation: str = Query(default="", max_length=30),
     fast: bool = False,
 ):
@@ -758,22 +771,20 @@ def title_stream(
                 save_stream_cache({**ordered[0], "mirrors": mirrors,
                                    "translation": mirrors[0].get("translation")})
 
-            def hydrate_mirrors():
-                ready = {winner["streamUrl"]: winner}
-                try:
-                    for job in as_completed(others, timeout=max(0, deadline - time.monotonic())):
-                        if job.cancelled() or job.exception():
-                            continue
-                        result = job.result()
-                        ready.setdefault(result["streamUrl"], result)
-                        publish(ready)
-                except TimeoutError:
+            # Publish completed backups without occupying a worker waiting for slow peers.
+            ready = {winner["streamUrl"]: winner}
+            ready_lock = threading.Lock()
+
+            def hydrate(job):
+                if job.cancelled() or job.exception() or time.monotonic() > deadline:
+                    return
+                result = job.result()
+                with ready_lock:
+                    ready.setdefault(result["streamUrl"], result)
                     publish(ready)
 
-            try:
-                _submit(hydrate_mirrors)
-            except HTTPException:
-                logging.warning("Mirror hydration skipped: stream queue full")
+            for job in others:
+                job.add_done_callback(hydrate)
             return winner
 
         # Respect the viewer’s explicit translation for movies and series.

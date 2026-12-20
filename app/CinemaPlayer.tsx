@@ -119,10 +119,27 @@ export default function CinemaPlayer({
     recoverAt.current = null;
     setStuck(false);
     const v = video.current;
-    if (v && props.autoPlay) void v.play().catch(() => wait(false));
+    if (!v || !props.autoPlay) return;
+    let disposed = false;
+    void v.play().catch(async error => {
+      if (disposed) return;
+      if (error?.name === "NotAllowedError" && !v.muted) {
+        v.muted = true;
+        try {
+          await v.play();
+          if (!disposed) setNeedsSound(true);
+          return;
+        } catch {
+          v.muted = false;
+        }
+      }
+      if (!disposed) wait(false);
+    });
+    return () => { disposed = true; };
   }, [props.src, props.autoPlay]);
   const recoverAt = useRef<number | null>(null);
   const retried = useRef(false);
+  const [needsSound, setNeedsSound] = useState(false);
   const [stuck, setStuck] = useState(false);
   const [autoNextLeft, setAutoNextLeft] = useState<number | null>(null);
   const autoNextTimer = useRef<ReturnType<typeof setInterval> | undefined>(undefined);
@@ -430,9 +447,10 @@ export default function CinemaPlayer({
           play(false);
           props.onError?.(e);
         }}
-        onVolumeChange={(e) =>
-          level(e.currentTarget.muted ? 0 : e.currentTarget.volume)
-        }
+        onVolumeChange={(e) => {
+          level(e.currentTarget.muted ? 0 : e.currentTarget.volume);
+          if (!e.currentTarget.muted) setNeedsSound(false);
+        }}
         onEnded={(e) => {
           play(false);
           checkpoint(e.currentTarget, true);
@@ -471,6 +489,13 @@ export default function CinemaPlayer({
         }}
       />
       <div className="wcCaption">{caption}</div>
+      {needsSound && (
+        <button type="button" className="wcEnableSound" onClick={() => {
+          if (video.current) video.current.muted = false;
+        }}>
+          <Volume2 /> {t("Включить звук", "Enable sound")}
+        </button>
+      )}
       {skipIntro && playing && duration > 120 && time >= 5 && time < 120 && (
         <button
           type="button"

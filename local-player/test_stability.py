@@ -10,6 +10,30 @@ import watch_party
 
 
 class Stability(unittest.TestCase):
+    def test_title_lookup(self):
+        class Title:
+            ok = True
+            type = server.Movie
+            names = ["Example"]
+            origNames = []
+            name = "Example"
+            releaseYear = 2020
+            translators = {1: {"name": "A"}}
+
+        def search(query):
+            time.sleep(.15)
+            return [{"title": "Wrong", "url": "wrong"},
+                    {"title": "Example", "url": "example-2020"}]
+
+        server._title_cache.clear()
+        with patch.object(server, "HdRezkaSearch", return_value=search) as searches, \
+             patch.object(server, "HdRezkaApi", return_value=Title()) as pages, \
+             TestClient(server.app) as client, ThreadPoolExecutor(8) as pool:
+            responses = list(pool.map(lambda _: client.get("/api/title?title=Example&year=2020"), range(8)))
+            self.assertTrue(all(r.status_code == 200 for r in responses))
+            searches.assert_called_once()
+            pages.assert_called_once_with("example-2020")
+
     def test_race(self):
         calls = []
 

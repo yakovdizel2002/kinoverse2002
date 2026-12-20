@@ -30,17 +30,7 @@ import {
   getPartyRoom,
 } from "./watchParty";
 
-type CatalogData = {
-  kind: "movie" | "series";
-  seasons: { number: number; episodes: number[] }[];
-  translations: { id: string; name: string }[];
-};
-
-const playerApi =
-  typeof window !== "undefined" &&
-  ["localhost", "127.0.0.1"].includes(window.location.hostname)
-    ? "http://127.0.0.1:8000"
-    : "/player-api";
+import { getPlaybackCatalog, playerApi, type CatalogData } from "./playbackCatalog";
 
 function formatTime(sec: number): string {
   if (!Number.isFinite(sec) || sec < 0) return "0:00";
@@ -427,18 +417,9 @@ export function WatchPartyRoom({
           year: String(film.year || 0),
           serial: String(Boolean(film.serial)),
         });
-        let res = await fetch(`${playerApi}/api/title?${params}`, options);
-        if (res.status === 404) {
-          params.set("serial", String(!film.serial));
-          res = await fetch(`${playerApi}/api/title?${params}`, options);
-        }
-        if (!res.ok) throw new Error(res.status === 404 ? missing : offline);
-        const info: CatalogData = await res.json();
+        const info = await getPlaybackCatalog(params.toString(), options.signal);
         if (cancelled) return;
-        if (!info || !Array.isArray(info.translations) ||
-            (info.kind === "series" && !info.seasons?.some(s => s.episodes.length))) {
-          throw new Error(missing);
-        }
+        if (!info) throw new Error(missing);
         setCatalog(info);
 
         const nextSeason =
@@ -805,6 +786,7 @@ export function WatchPartyRoom({
             key={streamUrl}
             ref={videoRef}
             className="wpVideo"
+            preload="auto"
             src={streamUrl}
             playsInline
             muted={muted}
