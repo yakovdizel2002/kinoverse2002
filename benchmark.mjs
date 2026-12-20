@@ -18,10 +18,23 @@ try {
     });
     await p.addInitScript(() => {
       window.tasks = [];
+      window.lcp = 0;
+      new PerformanceObserver(list => {
+        window.lcp = list.getEntries().at(-1)?.startTime || 0;
+      }).observe({type:"largest-contentful-paint", buffered:true});
+      const observer = new MutationObserver(() => {
+        if (!document.querySelector(".rail .card, .grid .card")) return;
+        window.firstCards = Math.round(performance.now());
+        observer.disconnect();
+      });
+      observer.observe(document, {subtree:true, childList:true});
       new PerformanceObserver((l) =>
         tasks.push(...l.getEntries().map((e) => e.duration)),
       ).observe({ type: "longtask" });
     });
+    const catalog = p.waitForResponse(r => r.url().includes("/api/catalog?"))
+      .then(async r => ({status:r.status(), items:(await r.json()).items?.length ?? 0}))
+      .catch(() => ({status:0, items:0}));
     await p.goto(process.argv[2] || "http://127.0.0.1:3210", {
       waitUntil: "domcontentloaded",
     });
@@ -32,6 +45,8 @@ try {
     );
     await p.waitForTimeout(500);
     const first = await p.evaluate(() => ({
+      firstCards: window.firstCards ?? null,
+      lcp: Math.round(window.lcp),
       fcp: Math.round(
         performance.getEntriesByName("first-contentful-paint")[0]?.startTime,
       ),
@@ -76,7 +91,7 @@ try {
       }
       return Math.round(performance.now() - t);
     });
-    console.log({ ...first, scrollP95: scroll, typing });
+    console.log({ ...first, catalog: await catalog, scrollP95: scroll, typing });
     await p.context().close();
   }
 } finally {

@@ -116,10 +116,11 @@ export function useCatalog(en: boolean, search: string, tryFallback = false) {
             q: search.slice(0, 100),
             page: String(page),
           });
+          const budget = AbortSignal.timeout(8500);
           async function load(q: string) {
             params.set("q", q.slice(0, 100));
             const res = await fetch(apiURL + "?" + params, {
-              signal: abort.signal,
+              signal: AbortSignal.any([abort.signal, budget]),
             });
             if (!res.ok) throw Error();
             const data = await res.json();

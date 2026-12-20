@@ -118,12 +118,18 @@ export function useAccount() {
   const saveRating = useCallback(
     async (filmId: string, rating?: number, review?: string) => {
       try {
-        const res = await api<{ ratings: ServerRatings }>("rate", {
+        const res = await api<{ ratings?: ServerRatings; delta?: ServerRatings; removed?: string }>("rate", {
+          compact: true,
           film: filmId,
           rating: rating === undefined ? undefined : rating,
           body: review === undefined ? undefined : review,
         });
-        setRatings(res.ratings || {});
+        setRatings(prev => {
+          if (res.ratings) return res.ratings;
+          const next = { ...prev, ...res.delta };
+          if (res.removed) delete next[res.removed];
+          return next;
+        });
         window.dispatchEvent(new Event("wc-scores"));
       } catch {
         // Keep local copy even if offline.

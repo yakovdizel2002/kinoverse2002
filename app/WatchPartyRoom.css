@@ -464,3 +464,14 @@
   font-size: 13px;
   margin: 0;
 }
+
+.wpMirrorNotice {
+  position: absolute;
+  top: 12px;
+  left: 12px;
+  padding: 8px 14px;
+  background: #10101ee6;
+  color: white;
+  border-radius: 12px;
+  pointer-events: none;
+}

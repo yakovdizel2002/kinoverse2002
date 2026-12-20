@@ -10,6 +10,12 @@
  *   GET  /feed-stream       - Server-Sent Events (SSE) stream, emitting cards fastest-first
  *   GET  /proxy             - optional opt-in proxy for Referer/CORS-locked streams
  */
+import { Readable } from "node:stream";
+import { pipeline } from "node:stream/promises";
+import { lookup } from "node:dns";
+import { createHash } from "node:crypto";
+import ipaddr from "ipaddr.js";
+import { Agent } from "undici";
 import express from "express";
 import {
   getAllSourceStats,
@@ -20,12 +26,44 @@ import {
   setCachedVideo,
 } from "./cache.js";
 
+function publicAddress(address) {
+  return ipaddr.process(address).range() === "unicast";
+}
+
+// Validate the actual socket lookup, including every address in dual-stack DNS.
+const publicAgent = new Agent({connect: {
+  lookup(host, options, done) {
+    lookup(host, options, (err, address, family) => {
+      if (err) return done(err);
+      const ips = Array.isArray(address) ? address.map(a => a.address) : [address];
+      if (!ips.every(publicAddress)) return done(new Error("Private network"));
+      done(null, address, family);
+    });
+  },
+}});
+
+async function publicFetch(input, init) {
+  let url = new URL(input);
+  for (let hop = 0; hop <= 4; hop++) {
+    const host = url.hostname.replace(/^\[|\]$/g, "");
+    if (!["https:", "http:"].includes(url.protocol) || url.username || url.password ||
+        (ipaddr.isValid(host) && !publicAddress(host))) throw new Error("Invalid destination");
+    const response = await fetch(url, {...init, dispatcher: publicAgent, redirect: "manual"});
+    if (![301,302,303,307,308].includes(response.status)) return response;
+    await response.body?.cancel();
+    const location = response.headers.get("location");
+    if (!location) throw new Error("Missing redirect");
+    url = new URL(location, url);
+  }
+  throw new Error("Too many redirects");
+}
+
 const app = express();
 app.use(express.json({ limit: "1mb" }));
 
 const PORT = Number(process.env.PORT || 4000);
 const WORKER_URL = (process.env.PYTHON_WORKER_URL || "http://127.0.0.1:8010").replace(/\/$/, "");
-const SOURCE_TIMEOUT_MS = Number(process.env.SOURCE_TIMEOUT_MS || 2500);
+const SOURCE_TIMEOUT_MS = Number(process.env.SOURCE_TIMEOUT_MS || 7500);
 const ALLOW_PROXY = ["1", "true", "yes"].includes(
   String(process.env.ALLOW_OPTIONAL_PROXY || "").toLowerCase(),
 );
@@ -65,16 +103,17 @@ const DEFAULT_FEED = [
  *   - { source, directUrl, type } -> fast HEAD/GET reachability probe
  *   - { source, url }             -> delegates to Python FastAPI + yt-dlp worker
  */
-async function fetchSingleMirror(entry, timeoutMs = SOURCE_TIMEOUT_MS, preferHls = true) {
+async function fetchSingleMirror(entry, timeoutMs = SOURCE_TIMEOUT_MS, preferHls = true, parent) {
   const controller = new AbortController();
+  const signal = AbortSignal.any([controller.signal, ...(parent ? [parent] : [])]);
   const timer = setTimeout(() => controller.abort(), timeoutMs);
   const started = Date.now();
 
   try {
     if (entry.directUrl) {
-      const resp = await fetch(entry.directUrl, {
+      const resp = await publicFetch(entry.directUrl, {
         method: "HEAD",
-        signal: controller.signal,
+        signal,
         redirect: "follow",
       });
       if (!resp.ok && resp.status !== 206 && resp.status !== 405) {
@@ -100,12 +139,14 @@ async function fetchSingleMirror(entry, timeoutMs = SOURCE_TIMEOUT_MS, preferHls
         preferHls,
         allowJsFallback: Boolean(entry.allowJsFallback),
       }),
-      signal: controller.signal,
+      signal,
     });
     if (!resp.ok) {
+      await resp.body?.cancel();
       throw new Error(`Worker HTTP ${resp.status}`);
     }
     const data = await resp.json();
+    if (!data.streamUrl) throw new Error("Missing video");
     const latencyMs = Date.now() - started;
     await recordSuccess(entry.source, latencyMs);
     return {
@@ -119,7 +160,7 @@ async function fetchSingleMirror(entry, timeoutMs = SOURCE_TIMEOUT_MS, preferHls
       referer: data.referer || null,
     };
   } catch (err) {
-    await recordFailure(entry.source);
+    if (!parent?.aborted) await recordFailure(entry.source);
     throw err;
   } finally {
     clearTimeout(timer);
@@ -153,21 +194,43 @@ function buildPayload(id, title, mirrors, useProxy = false) {
  * 2. Keep awaiting remaining mirrors in the background to populate Redis cache
  *    and update EWMA speed/reliability stats for every source.
  */
-async function raceVideo({ id, title, sources, timeoutMs = SOURCE_TIMEOUT_MS, preferHls = true, useProxy = false }) {
-  const cached = await getCachedVideo(id);
+const inFlight = new Map();
+
+function raceVideo(options) {
+  const {id, sources, preferHls = true, useProxy = false, signal} = options;
+  if (!id || !Array.isArray(sources) || !sources.length || sources.length > 12 ||
+      sources.some(s => !s || typeof s.source !== "string" || !s.source || s.source.length > 64))
+    return Promise.reject(new Error("Invalid sources"));
+  const key = createHash("sha256").update(JSON.stringify([id, sources, preferHls, useProxy])).digest("hex");
+  // A feed owns its cancellation signal and must never cancel another viewer.
+  if (signal) return resolveVideo(options, key);
+  if (!inFlight.has(key)) {
+    const job = resolveVideo(options, key).finally(() => inFlight.delete(key));
+    inFlight.set(key, job);
+  }
+  return inFlight.get(key);
+}
+
+async function resolveVideo({ id, title, sources, timeoutMs = SOURCE_TIMEOUT_MS, preferHls = true, useProxy = false, signal }, key) {
+  const cached = await getCachedVideo("variant:" + key);
+  async function save(payload) {
+    await Promise.all([setCachedVideo("variant:" + key, payload), setCachedVideo(id, payload)]);
+  }
   if (cached && Array.isArray(cached.mirrors) && cached.mirrors.length > 0) {
     return { ...cached, cacheHit: true };
   }
 
+  signal?.throwIfAborted();
   const ranked = await rankSources(sources);
   const mirrorPromises = ranked.map((entry) =>
-    fetchSingleMirror(entry, timeoutMs, preferHls),
+    fetchSingleMirror(entry, timeoutMs, preferHls, signal),
   );
 
   // Return the fastest valid mirror immediately.
   const winner = await Promise.any(mirrorPromises);
   const immediatePayload = buildPayload(id, title, [winner], useProxy);
 
+  await save(immediatePayload);
   // Background hydration: wait for slower mirrors without blocking the client.
   Promise.allSettled(mirrorPromises)
     .then(async (settled) => {
@@ -176,7 +239,7 @@ async function raceVideo({ id, title, sources, timeoutMs = SOURCE_TIMEOUT_MS, pr
         .map((r) => r.value);
       if (healthy.length > 0) {
         const fullPayload = buildPayload(id, title, healthy, useProxy);
-        await setCachedVideo(id, fullPayload);
+        await save(fullPayload);
       }
     })
     .catch(() => {});
@@ -215,7 +278,7 @@ app.post("/video", async (req, res) => {
 
 app.get("/video/:id", async (req, res) => {
   const id = req.params.id;
-  const cached = await getCachedVideo(id);
+  const cached = req.query.sources ? null : await getCachedVideo(id);
   if (cached) return res.json({ ...cached, cacheHit: true });
 
   if (!req.query.sources) {
@@ -250,9 +313,11 @@ app.get("/feed-stream", async (req, res) => {
   res.setHeader("Connection", "keep-alive");
   res.flushHeaders?.();
 
+  const controller = new AbortController();
   let aborted = false;
   req.on("close", () => {
     aborted = true;
+    if (!res.writableEnded) controller.abort();
   });
 
   const sendEvent = (event, data) => {
@@ -274,18 +339,20 @@ app.get("/feed-stream", async (req, res) => {
 
   sendEvent("start", { total: items.length });
 
-  const tasks = items.map((item) =>
-    raceVideo({
-      id: item.id,
-      title: item.title,
-      sources: item.sources,
-      useProxy: req.query.proxy === "1",
-    })
-      .then((payload) => sendEvent("video", payload))
-      .catch(() => sendEvent("unavailable", { id: item.id, title: item.title })),
-  );
-
-  await Promise.allSettled(tasks);
+  let cursor = 0;
+  async function consume() {
+    while (!aborted && cursor < items.length) {
+      const item = items[cursor++];
+      try {
+        const payload = await raceVideo({...item, timeoutMs: SOURCE_TIMEOUT_MS,
+          signal: controller.signal, useProxy: req.query.proxy === "1"});
+        sendEvent("video", payload);
+      } catch {
+        sendEvent("unavailable", { id: item?.id, title: item?.title });
+      }
+    }
+  }
+  await Promise.all(Array.from({length: 5}, consume));
   sendEvent("done", { total: items.length });
   res.end();
 });
@@ -306,19 +373,20 @@ app.get("/proxy", async (req, res) => {
   if (req.headers.range) headers.Range = req.headers.range;
   if (req.query.referer) headers.Referer = String(req.query.referer);
   try {
-    const upstream = await fetch(target, { headers, redirect: "follow" });
+    const controller = new AbortController();
+    res.once("close", () => controller.abort());
+    headers["accept-encoding"] = "identity";
+    const upstream = await publicFetch(target, { headers, signal: controller.signal });
     res.status(upstream.status);
     for (const h of ["content-type", "content-length", "content-range", "accept-ranges"]) {
       const v = upstream.headers.get(h);
       if (v) res.setHeader(h, v);
     }
     if (!upstream.body) return res.end();
-    for await (const chunk of upstream.body) {
-      res.write(chunk);
-    }
-    res.end();
+    await pipeline(Readable.fromWeb(upstream.body), res, {signal: controller.signal});
   } catch {
-    res.status(502).end();
+    if (!res.headersSent) res.status(502).end();
+    else res.destroy();
   }
 });
 

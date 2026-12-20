@@ -1396,3 +1396,18 @@ form small {
   margin: 0;
   height: 76px;
 }
+
+/* Retain the poster aspect ratio and scroll anchors outside the viewport. */
+.grid > article:nth-child(n + 37) .poster {
+  content-visibility: auto;
+}
+@media (pointer: coarse), (prefers-reduced-motion: reduce) {
+  .poster .score, article .save, dialog::backdrop {
+    backdrop-filter: none;
+  }
+  .card:hover img { transform: none; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .poster img { transition: none; }
+  .scene { animation: none; }
+}

@@ -7,7 +7,7 @@ import secrets
 import time
 from typing import Any
 
-from fastapi import APIRouter, HTTPException, Query, WebSocket, WebSocketDisconnect
+from fastapi import APIRouter, HTTPException, Query, Request, WebSocket, WebSocketDisconnect
 from pydantic import BaseModel, Field
 
 router = APIRouter(prefix="/api/party", tags=["party"])
@@ -57,14 +57,17 @@ _global_chat: list[dict[str, Any]] = _load_global_chat()
 
 
 async def _broadcast_global(message: dict[str, Any]) -> None:
-    dead = []
-    for cid, ws in list(_global_clients.items()):
+    clients = _global_clients
+    async def send(cid, participant):
+        ws = participant
         try:
-            await ws.send_json(message)
+            await asyncio.wait_for(ws.send_json(message), timeout=2)
         except Exception:
-            dead.append(cid)
-    for cid in dead:
-        _global_clients.pop(cid, None)
+            if clients.get(cid) is participant:
+                clients.pop(cid, None)
+
+    await asyncio.gather(*(send(cid, p) for cid, p in list(clients.items())
+                           ))
 
 
 def _now() -> float:
@@ -139,17 +142,17 @@ def _cleanup_rooms_locked(now: float) -> None:
 
 
 async def _broadcast(room: dict[str, Any], message: dict[str, Any], exclude: str | None = None) -> None:
-    dead = []
-    for cid, p in list(room["participants"].items()):
-        if cid == exclude:
-            continue
-        ws: WebSocket = p["ws"]
+    clients = room["participants"]
+    async def send(cid, participant):
+        ws = participant["ws"]
         try:
-            await ws.send_json(message)
+            await asyncio.wait_for(ws.send_json(message), timeout=2)
         except Exception:
-            dead.append(cid)
-    for cid in dead:
-        room["participants"].pop(cid, None)
+            if clients.get(cid) is participant:
+                clients.pop(cid, None)
+
+    await asyncio.gather(*(send(cid, p) for cid, p in list(clients.items())
+                           if cid != exclude))
 
 
 class FilmRef(BaseModel):
@@ -489,6 +492,8 @@ _GUEST_REVIEWS_FILE = os.getenv(
 )
 _MAX_GUEST_REVIEWS = 200
 _guest_reviews_lock = asyncio.Lock()
+_review_writer = asyncio.Lock()
+_review_ips = {}
 
 
 def _load_guest_reviews() -> list[dict[str, Any]]:
@@ -504,13 +509,10 @@ def _load_guest_reviews() -> list[dict[str, Any]]:
 
 
 def _save_guest_reviews(items: list[dict[str, Any]]) -> None:
-    try:
-        tmp = _GUEST_REVIEWS_FILE + ".tmp"
-        with open(tmp, "w", encoding="utf-8") as fh:
-            json.dump(items[-_MAX_GUEST_REVIEWS:], fh, ensure_ascii=False)
-        os.replace(tmp, _GUEST_REVIEWS_FILE)
-    except Exception:
-        pass
+    tmp = _GUEST_REVIEWS_FILE + ".tmp"
+    with open(tmp, "w", encoding="utf-8") as fh:
+        json.dump(items[-_MAX_GUEST_REVIEWS:], fh, ensure_ascii=False)
+    os.replace(tmp, _GUEST_REVIEWS_FILE)
 
 
 _guest_reviews: list[dict[str, Any]] = _load_guest_reviews()
@@ -531,7 +533,7 @@ async def get_guest_reviews(film: str = Query(default="", max_length=32)):
 
 
 @router.post("/reviews")
-async def add_guest_review(payload: GuestReviewBody):
+async def add_guest_review(payload: GuestReviewBody, request: Request):
     text = payload.body.strip()
     if not text:
         raise HTTPException(400, "Напиши текст рецензии")
@@ -544,9 +546,22 @@ async def add_guest_review(payload: GuestReviewBody):
         "wc_profiles": {"name": "Гость", "username": "guest"},
         "guest": True,
     }
-    async with _guest_reviews_lock:
-        _guest_reviews.append(item)
-        if len(_guest_reviews) > _MAX_GUEST_REVIEWS:
-            del _guest_reviews[:-_MAX_GUEST_REVIEWS]
-        _save_guest_reviews(_guest_reviews)
+    ip = request.client.host if request.client else "unknown"
+    def normalized(body):
+        return " ".join(body.casefold().split())
+
+    async with _review_writer:
+        async with _guest_reviews_lock:
+            now = time.monotonic()
+            for addr in [k for k, until in _review_ips.items() if until <= now]:
+                del _review_ips[addr]
+            if ip in _review_ips or len(_review_ips) >= 4096:
+                raise HTTPException(429, "Подожди перед следующей рецензией", headers={"Retry-After": "45"})
+            if any(normalized(row.get("body", "")) == normalized(text) for row in _guest_reviews):
+                raise HTTPException(409, "Такая рецензия уже есть")
+            snapshot = (_guest_reviews + [item])[-_MAX_GUEST_REVIEWS:]
+        await asyncio.to_thread(_save_guest_reviews, snapshot)
+        async with _guest_reviews_lock:
+            _guest_reviews[:] = snapshot
+            _review_ips[ip] = now + 45
     return {"ok": True, "review": item}

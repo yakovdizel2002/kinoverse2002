@@ -1,14 +1,17 @@
 """Fast in-process yt-dlp extraction worker for stream-aggregator.
 
 No subprocess cold starts: yt-dlp runs inside the Python process via
-asyncio.to_thread() bounded by asyncio.Semaphore.
+a fixed thread pool bounded by asyncio.Semaphore.
 """
 import asyncio
+from contextlib import asynccontextmanager
+from concurrent.futures import ThreadPoolExecutor
 import os
 import time
 from typing import Any
 from urllib.parse import urlparse
 
+from fastapi.responses import JSONResponse
 from fastapi import FastAPI, HTTPException, Query
 from pydantic import BaseModel, Field
 
@@ -17,7 +20,26 @@ try:
 except ImportError:  # pragma: no cover
     yt_dlp = None
 
-app = FastAPI(title="Stream Aggregator Python Worker")
+_browser = _driver = None
+_browser_lock = asyncio.Lock()
+
+
+@asynccontextmanager
+async def lifespan(app):
+    global _browser, _driver
+    try:
+        yield
+    finally:
+        _executor.shutdown(wait=False, cancel_futures=True)
+        if _browser:
+            await _browser.close()
+            _browser = None
+        if _driver:
+            await _driver.stop()
+            _driver = None
+
+
+app = FastAPI(lifespan=lifespan, title="Stream Aggregator Python Worker")
 
 _MAX_CONCURRENCY = int(os.getenv("YTDLP_CONCURRENCY", "6"))
 _EXTRACT_TIMEOUT = float(os.getenv("YTDLP_TIMEOUT_SEC", "6.0"))
@@ -27,6 +49,7 @@ _ENABLE_JS_FALLBACK = os.getenv("ENABLE_PLAYWRIGHT_FALLBACK", "").strip().lower(
     "yes",
 }
 _semaphore = asyncio.Semaphore(_MAX_CONCURRENCY)
+_executor = ThreadPoolExecutor(max_workers=_MAX_CONCURRENCY)
 
 # Prefer HLS / adaptive streams before heavy progressive MP4 files.
 _BASE_YTDLP_OPTS: dict[str, Any] = {
@@ -150,31 +173,37 @@ async def js_fallback_extract(url: str) -> dict[str, Any]:
         raise HTTPException(501, "Playwright is not installed") from exc
 
     found: dict[str, str] = {}
-    async with async_playwright() as p:
-        browser = await p.chromium.launch(headless=True)
-        try:
-            page = await browser.new_page()
+    global _driver, _browser
+    async with _browser_lock:
+        if _driver is None:
+            _driver = await async_playwright().start()
+        if _browser is None or not _browser.is_connected():
+            _browser = await _driver.chromium.launch(headless=True)
+        browser = _browser
+    context = await browser.new_context()
+    try:
+        page = await context.new_page()
 
-            def on_response(resp):
-                if found:
-                    return
-                rurl = resp.url.lower()
-                if ".m3u8" in rurl:
-                    found["url"] = resp.url
-                    found["type"] = "hls"
-                elif ".mp4" in rurl and resp.status in (200, 206):
-                    found["url"] = resp.url
-                    found["type"] = "mp4"
+        def on_response(resp):
+            if found:
+                return
+            rurl = resp.url.lower()
+            if ".m3u8" in rurl:
+                found["url"] = resp.url
+                found["type"] = "hls"
+            elif ".mp4" in rurl and resp.status in (200, 206):
+                found["url"] = resp.url
+                found["type"] = "mp4"
 
-            page.on("response", on_response)
-            await page.goto(url, wait_until="domcontentloaded", timeout=8000)
-            for _ in range(20):
-                if found:
-                    break
-                await asyncio.sleep(0.25)
-            title = await page.title()
-        finally:
-            await browser.close()
+        page.on("response", on_response)
+        await page.goto(url, wait_until="domcontentloaded", timeout=8000)
+        for _ in range(20):
+            if found:
+                break
+            await asyncio.sleep(0.25)
+        title = await page.title()
+    finally:
+        await context.close()
 
     if not found:
         raise ValueError("JS fallback did not capture any .m3u8/.mp4 stream")
@@ -187,6 +216,11 @@ async def js_fallback_extract(url: str) -> dict[str, Any]:
         "requiresHeaders": False,
         "referer": None,
     }
+
+
+@app.exception_handler(TimeoutError)
+async def timeout_response(request, exc):
+    return JSONResponse({"detail": "Extraction timed out"}, status_code=504)
 
 
 @app.get("/health")
@@ -206,11 +240,11 @@ async def extract_post(body: ExtractRequest):
         raise HTTPException(400, "Invalid source URL")
 
     started = time.monotonic()
-    async with _semaphore:
+    async with asyncio.timeout(_EXTRACT_TIMEOUT), _semaphore:
         try:
             result = await asyncio.wait_for(
-                asyncio.to_thread(_extract_sync, body.url, body.preferHls),
-                timeout=_EXTRACT_TIMEOUT,
+                asyncio.get_running_loop().run_in_executor(_executor, _extract_sync, body.url, body.preferHls),
+                timeout=_EXTRACT_TIMEOUT * (0.65 if body.allowJsFallback and _ENABLE_JS_FALLBACK else 0.95),
             )
         except Exception as primary_exc:
             if body.allowJsFallback and _ENABLE_JS_FALLBACK:

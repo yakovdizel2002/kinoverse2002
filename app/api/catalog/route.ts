@@ -71,6 +71,14 @@ export async function GET(req: Request) {
   const key = params.toString(),
     hit = cache.get(key);
   if (hit && hit.expires > Date.now()) return result(hit.body, "HIT");
+  if (hit && Date.now() - hit.expires < 300000) {
+    if (!pending.has(key)) {
+      const refresh = load(key, id || person ? 3600000 : q ? 60000 : 600000);
+      pending.set(key, refresh);
+      void refresh.finally(() => pending.delete(key));
+    }
+    return result(hit.body, "STALE");
+  }
   cache.delete(key);
   const existing = pending.get(key);
   if (existing) return (await existing).clone();

@@ -1,5 +1,8 @@
 """Local WCinema adapter for The Sopranos. No video bytes pass through this server."""
 import os
+import copy
+from functools import wraps
+from concurrent.futures import Future
 import asyncio
 import html
 import logging
@@ -24,15 +27,58 @@ from HdRezkaApi.search import HdRezkaSearch
 from HdRezkaApi.types import Movie, TVSeries
 from HdRezkaApi.errors import FetchFailed
 import requests
-from requests.adapters import HTTPAdapter
 import HdRezkaApi.api as rezka_api
 import HdRezkaApi.search as rezka_search
 
 
-_rezka_session = requests.Session()
-_rezka_adapter = HTTPAdapter(pool_connections=16, pool_maxsize=32)
-_rezka_session.mount("https://", _rezka_adapter)
-_rezka_session.mount("http://", _rezka_adapter)
+_sessions = threading.local()
+_stream_pool = ThreadPoolExecutor(max_workers=16, thread_name_prefix="stream")
+_stream_slots = threading.BoundedSemaphore(64)
+_flights = {}
+_flights_lock = threading.Lock()
+
+
+def _session():
+    if not hasattr(_sessions, "client"):
+        _sessions.client = requests.Session()
+    return _sessions.client
+
+
+def _submit(fn, *args):
+    if not _stream_slots.acquire(blocking=False):
+        raise HTTPException(503, "Сервер занят")
+    try:
+        job = _stream_pool.submit(fn, *args)
+    except Exception:
+        _stream_slots.release()
+        raise
+    job.add_done_callback(lambda _: _stream_slots.release())
+    return job
+
+
+def _singleflight(fn):
+    @wraps(fn)
+    def wrapped(request, **params):
+        key = (str(request.base_url), tuple(sorted(params.items())))
+        with _flights_lock:
+            owner = key not in _flights
+            future = _flights.setdefault(key, Future())
+        if not owner:
+            try:
+                return future.result(timeout=30)
+            except TimeoutError as exc:
+                raise HTTPException(504, "Источник не ответил") from exc
+        try:
+            result = fn(request, **params)
+            future.set_result(result)
+            return result
+        except Exception as exc:
+            future.set_exception(exc)
+            raise
+        finally:
+            with _flights_lock:
+                _flights.pop(key, None)
+    return wrapped
 
 
 class TimedRequests:
@@ -42,7 +88,7 @@ class TimedRequests:
         proxy = os.getenv("REZKA_PROXY_URL")
         if proxy:
             kwargs["proxies"] = {"http": proxy, "https": proxy}
-        return _rezka_session.get(*args, **kwargs)
+        return _session().get(*args, **kwargs)
 
     @staticmethod
     def post(*args, **kwargs):
@@ -50,7 +96,7 @@ class TimedRequests:
         proxy = os.getenv("REZKA_PROXY_URL")
         if proxy:
             kwargs["proxies"] = {"http": proxy, "https": proxy}
-        return _rezka_session.post(*args, **kwargs)
+        return _session().post(*args, **kwargs)
 
 
 rezka_api.requests = TimedRequests
@@ -156,9 +202,9 @@ def _record_source_failure(source_id):
             "consecutiveFailures": 0,
             "openUntil": 0.0,
         }
-        st["ewmaMs"] = round(
+        st["ewmaMs"] = min(15000, round(
             _EWMA_ALPHA * (st["ewmaMs"] + _ERROR_PENALTY_MS) + (1 - _EWMA_ALPHA) * st["ewmaMs"]
-        )
+        ))
         st["failures"] += 1
         st["consecutiveFailures"] += 1
         if st["consecutiveFailures"] >= _CB_FAIL_THRESHOLD:
@@ -200,10 +246,11 @@ def sources_stats():
     rows.sort(key=lambda r: r["ewmaMs"])
     return {"sources": rows}
 
-_duration_session = requests.Session()
-_duration_adapter = HTTPAdapter(pool_connections=16, pool_maxsize=32)
-_duration_session.mount("https://", _duration_adapter)
-_duration_session.mount("http://", _duration_adapter)
+def _duration_session():
+    if not hasattr(_sessions, "duration"):
+        _sessions.duration = requests.Session()
+    return _sessions.duration
+
 
 
 def get_video_client():
@@ -385,6 +432,8 @@ async def resolve_player(kinopoisk_id: int):
                 alternatives = [item for item in collected if item is not winner]
                 result = {"source": winner["source"], "iframeUrl": winner["iframeUrl"],
                           "alternatives": alternatives, "tookMs": round((time.monotonic() - started) * 1000)}
+                if len(_player_cache) >= 500:
+                    _player_cache.pop(next(iter(_player_cache)))
                 _player_cache[kinopoisk_id] = (time.monotonic() + 600, result)
                 _player_log.info("%s won for %s in %sms", winner["source"], kinopoisk_id, result["tookMs"])
                 return result
@@ -404,6 +453,7 @@ app.add_middleware(
 _cached = None
 _cached_at = 0
 _title_cache = {}
+_title_lock = threading.Lock()
 
 
 def normalized(value):
@@ -447,7 +497,8 @@ def fix_translators(rezka):
 
 def find_title(title, original, year, serial):
     key = (normalized(title), normalized(original), year, serial)
-    cached = _title_cache.get(key)
+    with _title_lock:
+        cached = _title_cache.get(key)
     if cached and time.monotonic() - cached[1] < _TITLE_CACHE_TTL:
         return cached[0]
     origin = os.getenv("REZKA_ORIGIN", "https://rezka.ag/")
@@ -475,7 +526,10 @@ def find_title(title, original, year, serial):
                 raise
             except (ValueError, KeyError, AttributeError):
                 continue
-            _title_cache[key] = (rezka, time.monotonic())
+            with _title_lock:
+                if key not in _title_cache and len(_title_cache) >= 64:
+                    _title_cache.pop(next(iter(_title_cache)))
+                _title_cache[key] = (rezka, time.monotonic())
             return rezka
     raise HTTPException(404, "Источник для этой карточки не найден")
 
@@ -579,6 +633,7 @@ def title_info(
 
 
 @app.get("/api/stream")
+@_singleflight
 def title_stream(
     request: Request,
     title: str = Query(min_length=1, max_length=150),
@@ -594,6 +649,7 @@ def title_stream(
         auto_mode = fast or translation in ("", "auto")
         req_translation = "" if translation == "auto" else translation
         stream_key = (
+            str(request.base_url),
             normalized(title),
             normalized(original),
             year,
@@ -618,7 +674,7 @@ def title_stream(
 
         def save_stream_cache(payload):
             with _stream_cache_lock:
-                if len(_stream_cache) >= _STREAM_CACHE_MAX:
+                if stream_key not in _stream_cache and len(_stream_cache) >= _STREAM_CACHE_MAX:
                     oldest = min(_stream_cache, key=lambda k: _stream_cache[k][1])
                     _stream_cache.pop(oldest, None)
                 _stream_cache[stream_key] = (payload, time.monotonic())
@@ -642,10 +698,14 @@ def title_stream(
             started = time.monotonic()
             source_id = f"tr:{cand}"
             try:
+                client = copy.copy(rezka)
+                for attr in ("cookies", "HEADERS", "proxy"):
+                    if hasattr(client, attr):
+                        setattr(client, attr, copy.deepcopy(getattr(client, attr)))
                 if serial:
-                    item = rezka.getStream(str(season), str(episode), translation=cand or None)
+                    item = client.getStream(str(season), str(episode), translation=cand or None)
                 else:
-                    item = rezka.getStream(translation=cand or None)
+                    item = client.getStream(translation=cand or None)
                 payload = stream_payload(item, serial, request)
                 latency_ms = round((time.monotonic() - started) * 1000)
                 _record_source_success(source_id, latency_ms)
@@ -672,63 +732,52 @@ def title_stream(
         # Immediately return the fastest healthy mirror and hydrate backup mirrors in background.
         if auto_mode and len(candidates) > 1:
             race = _rank_candidates(candidates)[:5]
-            pool = ThreadPoolExecutor(max_workers=min(4, len(race)))
-            futures = {pool.submit(try_candidate, c): c for c in race}
-            winner_fut = None
-            winner = None
+            futures = [_submit(try_candidate, c) for c in race]
             last_error = None
-            for fut in as_completed(futures):
-                if winner is None:
+            try:
+                for fut in as_completed(futures, timeout=14):
                     try:
                         winner = fut.result()
-                        winner_fut = fut
-                        save_stream_cache(winner)
-                        break
-                    except (FetchFailed, HTTPException) as exc:
+                    except Exception as exc:
                         last_error = exc
                         continue
-            if winner is None:
-                pool.shutdown(wait=False)
-                if isinstance(last_error, HTTPException):
-                    raise last_error
-                if isinstance(last_error, FetchFailed):
-                    raise last_error
-                raise HTTPException(404, "Полное видео не найдено")
+                    save_stream_cache(winner)
+                    break
+                else:
+                    raise last_error or HTTPException(404, "Видео пока нет")
+            except TimeoutError as exc:
+                raise HTTPException(504, "Источник не ответил") from exc
 
-            other_futs = [f for f in futures if f is not winner_fut]
+            others = [job for job in futures if job is not fut]
+            deadline = time.monotonic() + 6
+
+            def publish(ready):
+                ordered = sorted(ready.values(), key=lambda row: row["latencyMs"])
+                mirrors = [row["mirrors"][0] for row in ordered]
+                # Keep the entire quality ladder from the selected translation.
+                save_stream_cache({**ordered[0], "mirrors": mirrors,
+                                   "translation": mirrors[0].get("translation")})
 
             def hydrate_mirrors():
+                ready = {winner["streamUrl"]: winner}
                 try:
-                    mirrors = list(winner.get("mirrors", []))
-                    seen = {m["url"] for m in mirrors}
-                    for f in as_completed(other_futs, timeout=6):
-                        try:
-                            res = f.result()
-                            for m in res.get("mirrors", []):
-                                if m["url"] not in seen:
-                                    seen.add(m["url"])
-                                    mirrors.append(m)
-                        except Exception:
+                    for job in as_completed(others, timeout=max(0, deadline - time.monotonic())):
+                        if job.cancelled() or job.exception():
                             continue
-                    mirrors.sort(key=lambda m: m["latencyMs"])
-                    merged = {**winner, "mirrors": mirrors}
-                    if mirrors:
-                        merged["streamUrl"] = mirrors[0]["url"]
-                        merged["latencyMs"] = mirrors[0]["latencyMs"]
-                    save_stream_cache(merged)
-                except Exception:
-                    pass
-                finally:
-                    pool.shutdown(wait=False)
+                        result = job.result()
+                        ready.setdefault(result["streamUrl"], result)
+                        publish(ready)
+                except TimeoutError:
+                    publish(ready)
 
-            if other_futs:
-                threading.Thread(target=hydrate_mirrors, daemon=True).start()
-            else:
-                pool.shutdown(wait=False)
+            try:
+                _submit(hydrate_mirrors)
+            except HTTPException:
+                logging.warning("Mirror hydration skipped: stream queue full")
             return winner
 
-        # Strict requested translation for series
-        if serial and req_translation:
+        # Respect the viewer’s explicit translation for movies and series.
+        if req_translation and not auto_mode:
             return save_stream_cache(try_candidate(req_translation))
 
         last_error = None
@@ -744,7 +793,7 @@ def title_stream(
             raise last_error
         raise HTTPException(404, "Полное видео не найдено")
     except FetchFailed as exc:
-        raise HTTPException(502, "Источник не отдал адрес видео") from exc
+        raise HTTPException(404, "Видео пока нет") from exc
     except HTTPException:
         raise
     except Exception as exc:
@@ -756,19 +805,23 @@ def video_duration(url):
 
     def read(start, count):
         nonlocal final_url
-        response = _duration_session.get(
+        with _duration_session().get(
             final_url,
-            headers={"Range": f"bytes={start}-{start + count - 1}"},
+            headers={"Range": f"bytes={start}-{start + count - 1}", "Accept-Encoding": "identity"},
             timeout=8,
             allow_redirects=True,
-        )
-        final_url = response.url or final_url
-        if response.status_code != 206:
-            raise ValueError("Video source does not support byte ranges")
-        match = re.fullmatch(r"bytes \d+-\d+/(\d+)", response.headers.get("Content-Range", ""))
-        if not match:
-            raise ValueError("Video size is unavailable")
-        return response.content, int(match.group(1))
+            stream=True,
+        ) as response:
+            final_url = response.url or final_url
+            if response.status_code != 206:
+                raise ValueError("Video source does not support byte ranges")
+            match = re.fullmatch(r"bytes (\d+)-(\d+)/(\d+)", response.headers.get("Content-Range", ""))
+            if not match or int(match[1]) != start or int(match[2]) >= start + count:
+                raise ValueError("Invalid byte range")
+            content = response.raw.read(count + 1)
+            if len(content) != int(match[2]) - start + 1:
+                raise ValueError("Incomplete byte range")
+            return content, int(match[3])
 
     first, total = read(0, 65536)
     offset = 0

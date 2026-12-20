@@ -7,7 +7,7 @@
 - **Прямой CDN по умолчанию**: видео не проксируется через сервер (опциональный `/proxy` включается только флагом `ALLOW_OPTIONAL_PROXY=1`).
 
 ## Структура
-- `python-worker/main.py` — FastAPI + `yt-dlp` в работающем процессе (`skip_download=True`, `noplaylist=True`, предпочтение HLS `.m3u8`), `asyncio.to_thread` + `asyncio.Semaphore`, точка расширения под Playwright (`js_fallback_extract`).
+- `python-worker/main.py` — FastAPI + `yt-dlp` в работающем процессе (`skip_download=True`, `noplaylist=True`, предпочтение HLS `.m3u8`), `ThreadPoolExecutor` + `asyncio.Semaphore`, точка расширения под Playwright (`js_fallback_extract`).
 - `node-gateway/cache.js` — Redis кэш (`video:{id}`, TTL с учётом срока подписи `exp`/`expires`), `EWMA` времени ответа и circuit breaker (с автоматическим in-memory fallback без Redis).
 - `node-gateway/server.js` — Express API-шлюз (`/video/:id`, `POST /video`, `/feed-stream` SSE, `/sources/stats`, опциональный `/proxy`).
 - `frontend-example/demo.html` — пример на `EventSource` + `hls.js` с авто-фолбэком на следующее зеркало при ошибке или буферизации > 4 сек.

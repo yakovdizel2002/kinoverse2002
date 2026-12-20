@@ -297,6 +297,60 @@ export function CatalogPlayer({
   const [error, setError] = useState("");
   const [unavailable, setUnavailable] = useState(false);
   const [busy, setBusy] = useState(false);
+  const backup = useRef<{query: string; tried: Set<string>; position: number} | null>(null);
+  const switching = useRef(false);
+  const [voiceNotice, setVoiceNotice] = useState("");
+  useEffect(() => {
+    if (!voiceNotice) return;
+    const id = setTimeout(() => setVoiceNotice(""), 3500);
+    return () => clearTimeout(id);
+  }, [voiceNotice]);
+
+  async function recover(video: HTMLVideoElement) {
+    const state = backup.current;
+    const controller = activeRequest.current;
+    if (switching.current || !controller || controller.signal.aborted) return;
+    if (state) {
+      switching.current = true;
+      state.position = video.currentTime || state.position;
+      try {
+        const response = await fetch(state.query, {
+          signal: AbortSignal.any([controller.signal, AbortSignal.timeout(3000)]),
+        });
+        if (response.ok) {
+          const result: {mirrors?: {url:string; translation:string}[]} = await response.json();
+          const next = result.mirrors?.find(m => m.url && !state.tried.has(m.url));
+          if (next && !controller.signal.aborted) {
+            state.tried.add(next.url);
+            if (next.translation !== translation) {
+              setVoiceNotice(en ? "Audio track changed" : "Озвучка изменена");
+              setTranslation(next.translation);
+            }
+            setStream(next.url);
+            return;
+          }
+        }
+      } catch {
+        // Keep the retry control available after a failed refresh.
+      } finally {
+        if (controller === activeRequest.current) switching.current = false;
+      }
+    }
+    if (!controller.signal.aborted) {
+      setStream("");
+      setError(en ? "Could not load video" : "Не удалось загрузить видео");
+    }
+  }
+
+  const activeRequest = useRef<AbortController | null>(null);
+  function cancelPlayback() {
+    activeRequest.current?.abort();
+    setBusy(false);
+    setStream("");
+    setUnavailable(false);
+    setError("");
+  }
+  useEffect(() => () => activeRequest.current?.abort(), []);
   const serialHint = film[0].startsWith("t") || /сериал|tv show/i.test(film[6]);
   const params = new URLSearchParams({
     title: film[1],
@@ -312,7 +366,15 @@ export function CatalogPlayer({
     nextSeason: number,
     nextEpisode: number,
     nextTranslation: string,
+    automatic = false,
   ) {
+    switching.current = false;
+    backup.current = null;
+    setVoiceNotice("");
+    activeRequest.current?.abort();
+    const controller = new AbortController();
+    activeRequest.current = controller;
+    const signal = AbortSignal.any([controller.signal, AbortSignal.timeout(20000)]);
     setBusy(true);
     setError("");
     setUnavailable(false);
@@ -322,49 +384,51 @@ export function CatalogPlayer({
       query.set("serial", String(info.kind === "series"));
       query.set("season", String(nextSeason));
       query.set("episode", String(nextEpisode));
-      query.set("translation", nextTranslation);
-      const response = await fetch(playerApi + "/api/stream?" + query);
+      query.set("translation", automatic ? "auto" : nextTranslation);
+      const response = await fetch(playerApi + "/api/stream?" + query, { signal });
       if (response.status === 404) {
         setUnavailable(true);
         return;
       }
-      if (response.status === 502) {
-        setError(
-          en
-            ? "The source did not return a video link"
-            : "Источник не отдал ссылку на видео",
-        );
-        return;
-      }
       if (!response.ok) throw Error();
-      const result: { streams: { quality: string; url: string }[] } =
+      const result: { translation?: string; streams: { quality: string; url: string }[] } =
         await response.json();
-      const videos = result.streams.filter((item) =>
+      const videos = (result?.streams || []).filter((item) =>
         /\.mp4(?:[?#]|$)/i.test(item.url),
       );
       if (!videos.length) {
         setUnavailable(true);
         return;
       }
-      setStream(videos[videos.length - 1].url);
+      const url = videos[videos.length - 1].url;
+      if (result.translation) setTranslation(result.translation);
+      if (automatic) backup.current = {
+        query: playerApi + "/api/stream?" + query, tried: new Set([url]), position: 0,
+      };
+      setStream(url);
     } catch {
-      setError(en ? "Video unavailable" : "Видео недоступно");
+      if (controller.signal.aborted) return;
+      setError(en ? "Could not load video" : "Не удалось загрузить видео");
     } finally {
-      setBusy(false);
+      if (!controller.signal.aborted) setBusy(false);
     }
   }
 
   async function activatePlayer() {
     setActive(true);
+    activeRequest.current?.abort();
+    const controller = new AbortController();
+    activeRequest.current = controller;
+    const signal = AbortSignal.any([controller.signal, AbortSignal.timeout(20000)]);
     setBusy(true);
     setError("");
     setUnavailable(false);
     try {
-      let response = await fetch(playerApi + "/api/title?" + params);
+      let response = await fetch(playerApi + "/api/title?" + params, { signal });
       if (response.status === 404) {
         const retry = new URLSearchParams(params);
         retry.set("serial", String(!serialHint));
-        response = await fetch(playerApi + "/api/title?" + retry);
+        response = await fetch(playerApi + "/api/title?" + retry, { signal });
       }
       if (response.status === 404) {
         setUnavailable(true);
@@ -372,6 +436,11 @@ export function CatalogPlayer({
       }
       if (!response.ok) throw Error();
       const info: CatalogData = await response.json();
+      if (!info || !Array.isArray(info.translations) ||
+          (info.kind === "series" && !info.seasons?.some(s => s.episodes.length))) {
+        setUnavailable(true);
+        return;
+      }
       setData(info);
       const selected = info.seasons.find(
         (x) =>
@@ -390,17 +459,18 @@ export function CatalogPlayer({
       setSeason(sn);
       setEpisode(ep);
       setTranslation(voice);
-      if (info.kind === "movie") await play(info, 0, 0, voice);
+      if (info.kind === "movie") await play(info, 0, 0, voice, !previous?.voice);
       else if (selected && (requested || !previous?.done))
         await play(info, sn, ep, voice);
     } catch {
+      if (controller.signal.aborted) return;
       setError(
         en
           ? "Could not reach the video source"
           : "Не удалось связаться с источником видео",
       );
     } finally {
-      setBusy(false);
+      if (!controller.signal.aborted) setBusy(false);
     }
   }
 
@@ -435,7 +505,7 @@ export function CatalogPlayer({
                           data.seasons.find((item) => item.number === next)
                             ?.episodes[0] || 0,
                         );
-                        setStream("");
+                        cancelPlayback();
                       }}
                     >
                       {data.seasons.map((item) => (
@@ -451,7 +521,7 @@ export function CatalogPlayer({
                       value={episode}
                       onChange={(event) => {
                         setEpisode(Number(event.target.value));
-                        setStream("");
+                        cancelPlayback();
                       }}
                     >
                       {episodes.map((number) => (
@@ -470,7 +540,7 @@ export function CatalogPlayer({
                     value={translation}
                     onChange={(event) => {
                       setTranslation(event.target.value);
-                      setStream("");
+                      cancelPlayback();
                     }}
                   >
                     {data.translations.map((item) => (
@@ -493,9 +563,10 @@ export function CatalogPlayer({
           {busy && <small>{en ? "Loading…" : "Загрузка…"}</small>}
           {unavailable && (
             <p role="status">
-              {en ? "Playback in development" : "Просмотр в разработке"}
+              {en ? "Video is not available yet" : "Видео пока нет"}
             </p>
           )}
+          {voiceNotice && <small role="status">{voiceNotice}</small>}
           {stream && (
             <CinemaPlayer
               en={en}
@@ -525,13 +596,12 @@ export function CatalogPlayer({
               autoPlay
               playsInline
               src={stream}
-              onError={() =>
-                setError(
-                  en
-                    ? "The source blocked playback"
-                    : "Источник не дал воспроизвести видео",
-                )
-              }
+              onLoadedMetadata={({ currentTarget }) => {
+                const position = backup.current?.position;
+                if (position && position < currentTarget.duration) currentTarget.currentTime = position;
+              }}
+              onStuck={backup.current ? recover : undefined}
+              onError={e => void recover(e.currentTarget)}
             />
           )}
           {error && (
@@ -682,7 +752,7 @@ export function Player({
         <p role="alert">
           {en
             ? "Video unavailable. Try the source below."
-            : "Видео недоступно. Попробуй открыть источник ниже."}
+            : "Видео пока нет. Попробуй открыть источник ниже."}
         </p>
       )}
       <small>

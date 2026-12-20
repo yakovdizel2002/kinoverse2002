@@ -667,6 +667,7 @@ Deno.serve(async (req) => {
         if (trimmed.length > 3000) return fail(400, "Слишком длинный текст");
         nextBody = trimmed || null;
       }
+      const updatedAt = new Date().toISOString();
       if (nextRating === null && nextBody === null) {
         await db.from("wc_reviews").delete().eq("author", me.id).eq("film", film).throwOnError();
       } else {
@@ -675,8 +676,16 @@ Deno.serve(async (req) => {
           film,
           rating: nextRating,
           body: nextBody,
-          updated_at: new Date().toISOString(),
+          updated_at: updatedAt,
         }).throwOnError();
+      }
+      if (data.compact === true) {
+        const change = nextRating === null && nextBody === null ? { removed: film } :
+          { delta: { [film]: {
+            ...(nextRating != null ? { rating: nextRating } : {}),
+            ...(nextBody != null ? { review: nextBody } : {}), updatedAt,
+          } } };
+        return Response.json({ ok: true, ...change }, { headers: cors });
       }
       const ratings = await userRatings(db, me.id);
       return Response.json({ ok: true, ratings }, { headers: cors });

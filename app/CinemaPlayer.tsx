@@ -33,6 +33,7 @@ type Props = VideoHTMLAttributes<HTMLVideoElement> & {
   en: boolean;
   caption: string;
   resumeKey?: string;
+  onStuck?: (video: HTMLVideoElement) => void;
   onPosition?: (position: number, duration: number, done: boolean) => void;
 };
 export default function CinemaPlayer({
@@ -40,6 +41,7 @@ export default function CinemaPlayer({
   caption,
   resumeKey,
   onPosition,
+  onStuck,
   ...props
 }: Props) {
   const video = useRef<HTMLVideoElement>(null),
@@ -157,6 +159,7 @@ export default function CinemaPlayer({
       if (!retried.current) reconnect();
       else {
         v.pause();
+        onStuck?.(v);
         setStuck(true);
         wait(false);
       }

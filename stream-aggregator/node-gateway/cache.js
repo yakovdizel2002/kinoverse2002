@@ -24,13 +24,14 @@ if (REDIS_URL) {
     maxRetriesPerRequest: 1,
     connectTimeout: 2000,
     lazyConnect: true,
+    enableOfflineQueue: false,
+    commandTimeout: 1000,
+    retryStrategy: attempt => Math.min(250 * attempt, 3000),
   });
   redis.on("error", () => {
     // Graceful fallback handled per operation.
   });
-  redis.connect().catch(() => {
-    redis = null;
-  });
+  redis.connect().catch(() => {});
 }
 
 /**
@@ -39,7 +40,7 @@ if (REDIS_URL) {
  */
 export function computeTtlSeconds(mirrors = [], fallback = DEFAULT_TTL_SEC) {
   const nowSec = Math.floor(Date.now() / 1000);
-  let earliestRemaining = fallback;
+  let earliestRemaining = Math.max(MIN_TTL_SEC, Math.min(MAX_TTL_SEC, fallback));
 
   for (const m of mirrors) {
     if (!m?.url) continue;
@@ -52,9 +53,9 @@ export function computeTtlSeconds(mirrors = [], fallback = DEFAULT_TTL_SEC) {
         u.searchParams.get("e");
       if (!raw) continue;
       const num = Number(raw);
-      if (Number.isFinite(num) && num > nowSec) {
+      if (Number.isFinite(num) && num > 1000000000) {
         const safe = num - nowSec - 30; // 30s safety buffer
-        if (safe > 0 && safe < earliestRemaining) {
+        if (safe < earliestRemaining) {
           earliestRemaining = safe;
         }
       }
@@ -63,7 +64,7 @@ export function computeTtlSeconds(mirrors = [], fallback = DEFAULT_TTL_SEC) {
     }
   }
 
-  return Math.max(MIN_TTL_SEC, Math.min(MAX_TTL_SEC, Math.floor(earliestRemaining)));
+  return Math.max(0, Math.floor(earliestRemaining));
 }
 
 export async function getCachedVideo(id) {
@@ -88,6 +89,7 @@ export async function getCachedVideo(id) {
 export async function setCachedVideo(id, payload) {
   const key = `video:${id}`;
   const ttlSec = computeTtlSeconds(payload.mirrors || []);
+  if (!ttlSec) return 0;
   if (redis && redis.status === "ready") {
     try {
       await redis.set(key, JSON.stringify(payload), "EX", ttlSec);
@@ -95,6 +97,9 @@ export async function setCachedVideo(id, payload) {
     } catch {
       // Fall through to memory.
     }
+  }
+  if (memoryCache.size >= 1000 && !memoryCache.has(key)) {
+    memoryCache.delete(memoryCache.keys().next().value);
   }
   memoryCache.set(key, { value: payload, expiresAt: Date.now() + ttlSec * 1000 });
   return ttlSec;
@@ -125,6 +130,9 @@ async function readStats(source) {
 }
 
 async function writeStats(source, stats) {
+  if (memoryStats.size >= 1000 && !memoryStats.has(source)) {
+    memoryStats.delete(memoryStats.keys().next().value);
+  }
   memoryStats.set(source, stats);
   if (redis && redis.status === "ready") {
     try {
@@ -151,7 +159,7 @@ export async function recordSuccess(source, latencyMs) {
 
 export async function recordFailure(source, penaltyMs = ERROR_PENALTY_MS) {
   const st = await readStats(source);
-  st.ewmaMs = Math.round(EWMA_ALPHA * (st.ewmaMs + penaltyMs) + (1 - EWMA_ALPHA) * st.ewmaMs);
+  st.ewmaMs = Math.min(15000, Math.round(st.ewmaMs + EWMA_ALPHA * penaltyMs));
   st.failures += 1;
   st.consecutiveFailures += 1;
   st.lastUpdated = Date.now();

@@ -328,9 +328,93 @@ export function WatchPartyRoom({
     ? `${film.id}|${film.season || 0}|${film.episode || 0}|${film.translation || ""}`
     : "";
 
+  const startup = useRef(0);
+  const buffering = useRef(0);
+  const [notice, setNotice] = useState("");
+  const [retry, setRetry] = useState(0);
+  const resumeMirror = useRef<{time:number; play:boolean; rate:number; state:PartyState|null} | null>(null);
+  const changing = useRef(false);
+  const refresh = useRef<(() => Promise<typeof mirrors>) | null>(null);
+  const missing = t("Видео пока нет", "Video is not available yet");
+  const offline = t("Не удалось загрузить видео", "Could not load video");
+
+  useEffect(() => {
+    if (!notice) return;
+    const timer = setTimeout(() => setNotice(""), 3500);
+    return () => clearTimeout(timer);
+  }, [notice]);
+
+  async function switchMirror() {
+    const v = videoRef.current;
+    if (!v || changing.current) return;
+    changing.current = true;
+    const saved = resumeMirror.current ?? {
+      time: v.currentTime || currentTime, play: playing || !v.paused,
+      rate: v.playbackRate, state: pendingStateRef.current,
+    };
+    let list = mirrors;
+    if (!list[mirrorIdx + 1] && refresh.current) {
+      try {
+        const update = refresh.current;
+        list = await update();
+        if (!list[mirrorIdx + 1] && videoRef.current === v) {
+          await new Promise(resolve => setTimeout(resolve, 750));
+          if (videoRef.current === v) list = await update();
+        }
+      } catch { /* use known mirrors */ }
+    }
+    if (videoRef.current !== v) return;
+    if (!v.error && v.currentTime > saved.time + 0.1) {
+      changing.current = false;
+      return;
+    }
+    const next = list[mirrorIdx + 1];
+    if (!next) {
+      setStreamUrl("");
+      setStreamError(offline);
+      return;
+    }
+    if (next.translation !== list[mirrorIdx]?.translation) {
+      const voice = catalog?.translations.find(tr => tr.id === next.translation)?.name;
+      setNotice(t("Озвучка изменена", "Audio track changed") + (voice ? " · " + voice : ""));
+    }
+    buffering.current = performance.now();
+    resumeMirror.current = saved;
+    setMirrors(list);
+    setMirrorIdx(mirrorIdx + 1);
+    setStreamUrl(next.url);
+  }
+
+  useEffect(() => {
+    changing.current = false;
+    const v = videoRef.current;
+    if (!v || !streamUrl) return;
+    let last = v.currentTime;
+    let since = performance.now();
+    const timer = setInterval(() => {
+      if (v.ended || v.seeking || draggingRef.current || document.hidden ||
+          (v.paused && !resumeMirror.current?.play && !(playing && !v.readyState)) ||
+          Math.abs(v.currentTime - last) > 0.05) {
+        since = performance.now();
+        last = v.currentTime;
+      } else if (performance.now() - since >= 6000) void switchMirror();
+    }, 500);
+    return () => clearInterval(timer);
+  }, [streamUrl, playing, mirrors]);
+
   useEffect(() => {
     if (!film) return;
     let cancelled = false;
+    const controller = new AbortController();
+    const options = {signal: AbortSignal.any([controller.signal, AbortSignal.timeout(30000)])};
+    resumeMirror.current = null;
+    setStreamUrl("");
+    setCatalog(null);
+    setMirrors([]);
+    setCurrentTime(0);
+    setNotice("");
+    startup.current = performance.now();
+    buffering.current = 0;
     setLoadingStream(true);
     setStreamError("");
 
@@ -342,14 +426,18 @@ export function WatchPartyRoom({
           year: String(film.year || 0),
           serial: String(Boolean(film.serial)),
         });
-        let res = await fetch(`${playerApi}/api/title?${params}`);
+        let res = await fetch(`${playerApi}/api/title?${params}`, options);
         if (res.status === 404) {
           params.set("serial", String(!film.serial));
-          res = await fetch(`${playerApi}/api/title?${params}`);
+          res = await fetch(`${playerApi}/api/title?${params}`, options);
         }
-        if (!res.ok) throw new Error(t("Источник недоступен для этого фильма", "Title unavailable"));
+        if (!res.ok) throw new Error(res.status === 404 ? missing : offline);
         const info: CatalogData = await res.json();
         if (cancelled) return;
+        if (!info || !Array.isArray(info.translations) ||
+            (info.kind === "series" && !info.seasons?.some(s => s.episodes.length))) {
+          throw new Error(missing);
+        }
         setCatalog(info);
 
         const nextSeason =
@@ -380,14 +468,15 @@ export function WatchPartyRoom({
           translation: nextTr,
           ...(hasExplicitTr ? {} : { fast: "true" }),
         });
-        const sres = await fetch(`${playerApi}/api/stream?${q}`);
-        if (!sres.ok) throw new Error(t("Видео пока недоступно", "Video unavailable"));
+        const sres = await fetch(`${playerApi}/api/stream?${q}`, options);
+        if (!sres.ok) throw new Error(sres.status === 404 ? missing : offline);
         const sdata: {
           streams: { url: string }[];
           translation?: string;
           streamUrl?: string;
           mirrors?: { source: string; url: string; latencyMs: number; translation?: string }[];
         } = await sres.json();
+        if (!sdata) throw new Error(missing);
         const mirrorList =
           Array.isArray(sdata.mirrors) && sdata.mirrors.length
             ? sdata.mirrors
@@ -395,21 +484,31 @@ export function WatchPartyRoom({
               ? [{ source: "primary", url: sdata.streams[0].url, latencyMs: 0, translation: sdata.translation }]
               : [];
         const url = sdata.streamUrl || mirrorList[0]?.url || "";
-        if (!url) throw new Error(t("Видео пока недоступно", "Video unavailable"));
+        if (!url) throw new Error(missing);
         if (!cancelled) {
           setMirrors(mirrorList);
           setMirrorIdx(0);
           setStreamUrl(url);
-          if (!hasExplicitTr && sdata.translation) {
-            setFilm((prev) =>
-              prev && prev.id === film.id ? { ...prev, translation: sdata.translation } : prev,
-            );
+          if (!hasExplicitTr) {
+            const known = [...mirrorList];
+            refresh.current = async () => {
+              const res = await fetch(`${playerApi}/api/stream?${q}`, {
+                signal: AbortSignal.any([controller.signal, AbortSignal.timeout(2500)]),
+              });
+              if (res.ok) {
+                const updated: typeof sdata = await res.json();
+                for (const m of updated.mirrors || []) {
+                  if (m.url && !known.some(x => x.url === m.url)) known.push(m);
+                }
+              }
+              return [...known];
+            };
           }
         }
       } catch (err) {
         if (!cancelled) {
           setStreamUrl("");
-          setStreamError(err instanceof Error ? err.message : t("Ошибка загрузки", "Load error"));
+          setStreamError(err instanceof Error && err.message === missing ? missing : offline);
         }
       } finally {
         if (!cancelled) setLoadingStream(false);
@@ -418,9 +517,11 @@ export function WatchPartyRoom({
     load();
     return () => {
       cancelled = true;
+      controller.abort();
+      refresh.current = null;
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [filmKey]);
+  }, [filmKey, retry]);
 
   // Keep chat scrolled to bottom
   useEffect(() => {
@@ -678,7 +779,7 @@ export function WatchPartyRoom({
             <label>
               {t("Озвучка", "Audio")}
               <select
-                value={film.translation || catalog.translations[0]?.id || ""}
+                value={mirrors[mirrorIdx]?.translation || film.translation || catalog.translations[0]?.id || ""}
                 onChange={(e) => {
                   const next = { ...film, translation: e.target.value };
                   setFilm(next);
@@ -700,6 +801,7 @@ export function WatchPartyRoom({
       <div className="wpStage" ref={stageRef}>
         {streamUrl ? (
           <video
+            key={streamUrl}
             ref={videoRef}
             className="wpVideo"
             src={streamUrl}
@@ -710,7 +812,13 @@ export function WatchPartyRoom({
               const v = videoRef.current;
               if (!v) return;
               setDuration(v.duration || 0);
-              if (pendingStateRef.current) applyRemoteState(pendingStateRef.current);
+              const saved = resumeMirror.current;
+              resumeMirror.current = null;
+              if (saved && saved.state === pendingStateRef.current) {
+                v.currentTime = Math.min(saved.time, v.duration || saved.time);
+                v.playbackRate = saved.rate;
+                if (saved.play) void v.play().catch(() => setPlaying(false));
+              } else if (pendingStateRef.current) applyRemoteState(pendingStateRef.current);
             }}
             onTimeUpdate={() => {
               if (!suppressRef.current && !draggingRef.current && videoRef.current) {
@@ -725,27 +833,35 @@ export function WatchPartyRoom({
                 v.play().catch(() => {});
               }
             }}
+            onWaiting={() => {
+              if (!buffering.current) buffering.current = performance.now();
+            }}
+            onPlaying={() => {
+              if (startup.current) {
+                performance.clearMeasures("party-start");
+                performance.measure("party-start", {start: startup.current});
+                startup.current = 0;
+              } else if (buffering.current) {
+                performance.clearMeasures("party-buffer");
+                performance.measure("party-buffer", {start: buffering.current});
+              }
+              buffering.current = 0;
+            }}
             onPlay={() => setPlaying(true)}
             onPause={() => {
               if (!resumeAfterSeekRef.current) setPlaying(false);
             }}
-            onError={() => {
-              if (mirrorIdx + 1 < mirrors.length) {
-                const nextIdx = mirrorIdx + 1;
-                setMirrorIdx(nextIdx);
-                setStreamUrl(mirrors[nextIdx].url);
-              } else {
-                setStreamError(t("Все зеркала недоступны", "All mirrors unavailable"));
-              }
-            }}
+            onError={() => void switchMirror()}
           />
         ) : (
           <div className="wpEmptyStage">
             {loadingStream
               ? t("Загрузка видеопотока…", "Loading video stream…")
               : streamError || t("Выбери фильм или сериал ниже", "Pick a movie or series below")}
+            {streamError && <button onClick={() => setRetry(n => n + 1)}>{t("Повторить", "Retry")}</button>}
           </div>
         )}
+        {notice && <span className="wpMirrorNotice" role="status">{notice}</span>}
 
         {/* Floating chat toasts when drawer is hidden */}
         {!chatOpen && toasts.length > 0 && (
