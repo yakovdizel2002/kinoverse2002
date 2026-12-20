@@ -3,6 +3,7 @@ import "@fontsource/manrope/cyrillic-600.css";
 import "@fontsource/manrope/latin-800.css";
 import "@fontsource/manrope/cyrillic-800.css";
 import "./style.css";
+import "./history.css";
 import "./CinemaPlayer.css";
 export const metadata = {
   title: "WCinema · @WCinemaBot",

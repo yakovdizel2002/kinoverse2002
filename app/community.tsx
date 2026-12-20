@@ -32,7 +32,7 @@ type Props = {
 };
 declare global {
   interface Window {
-    Telegram?: { WebApp: { initData: string; ready: () => void } };
+    Telegram?: { WebApp?: { initData: string; ready: () => void } };
     __wcOnTgAuth?: (user: Record<string, unknown>) => void;
   }
 }
@@ -59,18 +59,19 @@ export function isMiniApp() {
   return (
     typeof window !== "undefined" &&
     Boolean(
-      window.Telegram?.WebApp.initData ||
+      window.Telegram?.WebApp?.initData ||
         location.hash.includes("tgWebAppData"),
     )
   );
 }
 
-async function api<T = { me: Account; posts: Post[]; ratings?: ServerRatings; sessionToken?: string; hasTelegramWidget?: boolean }>(
+export async function api<T = { me: Account; posts: Post[]; ratings?: ServerRatings; sessionToken?: string; hasTelegramWidget?: boolean }>(
   action: string,
   params: object = {},
 ): Promise<T> {
   const sessionToken = getSessionToken();
   const res = await fetch(communityURL, {
+    keepalive: action === "library" && JSON.stringify(params).length < 12000,
     method: "POST",
     redirect: "error",
     signal: AbortSignal.timeout(12000),
@@ -82,7 +83,7 @@ async function api<T = { me: Account; posts: Post[]; ratings?: ServerRatings; se
       ...params,
       action,
       sessionToken: sessionToken || undefined,
-      initData: window.Telegram?.WebApp.initData,
+      initData: window.Telegram?.WebApp?.initData,
     }),
   });
   const data = await res.json().catch(() => ({}));
@@ -166,7 +167,7 @@ export function useAccount() {
     };
 
     const loadTgScriptAndLogin = () => {
-      if (window.Telegram?.WebApp.initData) return tgLogin();
+      if (window.Telegram?.WebApp?.initData) return tgLogin();
       const script = document.createElement("script");
       script.src = "https://telegram.org/js/telegram-web-app.js?65";
       script.onload = () => tgLogin();
@@ -214,10 +215,12 @@ function TelegramWidget({
   onAuth: (user: Record<string, unknown>) => void;
 }) {
   const ref = useRef<HTMLDivElement>(null);
+  const callback = useRef(onAuth);
+  useEffect(() => { callback.current = onAuth; }, [onAuth]);
   useEffect(() => {
     const el = ref.current;
     if (!el) return;
-    window.__wcOnTgAuth = (user) => onAuth(user);
+    window.__wcOnTgAuth = (user) => callback.current(user);
     el.innerHTML = "";
     const s = document.createElement("script");
     s.async = true;
@@ -229,9 +232,10 @@ function TelegramWidget({
     s.setAttribute("data-request-access", "write");
     el.appendChild(s);
     return () => {
+      delete window.__wcOnTgAuth;
       if (el) el.innerHTML = "";
     };
-  }, [onAuth]);
+  }, []);
   return <div className="tgWidget" ref={ref} />;
 }
 
@@ -304,7 +308,7 @@ export function AuthPanel({
   }
 
   async function tgMiniAppAuth() {
-    const initData = window.Telegram?.WebApp.initData;
+    const initData = window.Telegram?.WebApp?.initData;
     if (!initData) {
       setMsg(t("Открой WCinema внутри Telegram", "Open WCinema inside Telegram"));
       return;
@@ -497,7 +501,7 @@ export function LinkTelegram({
           className="tgBtn"
           disabled={busy}
           onClick={() => {
-            const initData = window.Telegram?.WebApp.initData;
+            const initData = window.Telegram?.WebApp?.initData;
             if (!initData)
               return setMsg(t("Открой WCinema в Telegram", "Open WCinema in Telegram"));
             linkPayload({ initData });

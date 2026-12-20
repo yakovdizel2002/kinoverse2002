@@ -228,3 +228,82 @@
   background: #6030bb;
   z-index: 3;
 }
+.wcScreen:fullscreen,
+.wcScreen[data-view="wide"] {
+  width: 100vw;
+  height: 100vh;
+  height: 100dvh;
+  max-height: none;
+  border-radius: 0;
+  background: black;
+}
+.wcScreen[data-view="wide"],
+.wcScreen[data-view="mini"] {
+  position: fixed;
+  z-index: 100;
+}
+.wcScreen[data-view="wide"] {
+  inset: 0;
+}
+dialog:has(.wcScreen[data-view="wide"]) {
+  overflow: hidden;
+  overscroll-behavior: none;
+}
+.wcScreen[data-view="mini"] {
+  right: max(10px, env(safe-area-inset-right));
+  bottom: max(12px, env(safe-area-inset-bottom));
+  width: min(320px, 85vw, 85dvh);
+  box-shadow:
+    0 6px 32px #000b,
+    0 0 0 1px #ffffff38;
+}
+.wcScreen:fullscreen .wcPanel,
+.wcScreen[data-view="wide"] .wcPanel {
+  padding-bottom: max(6px, env(safe-area-inset-bottom));
+  padding-left: max(12px, env(safe-area-inset-left));
+  padding-right: max(12px, env(safe-area-inset-right));
+}
+.wcScreen:fullscreen video,
+.wcScreen[data-view="wide"] video {
+  max-height: none;
+  object-fit: contain;
+}
+.wcScreen button,
+.wcScreen input {
+  touch-action: manipulation;
+}
+@media (pointer: coarse) {
+  .wcScreen .wcBar button {
+    height: 42px;
+    min-width: min(13cqw, 42px);
+  }
+  .wcBar b {
+    top: 18px;
+  }
+}
+@container (max-width:410px) {
+  .wcBar span {
+    position: absolute;
+    bottom: 65px;
+    right: 10px;
+    text-shadow: 0 1px 3px black;
+  }
+  .wcBar {
+    justify-content: space-between;
+  }
+}
+@container (max-width:270px) {
+  .wcBar button:nth-child(2),
+  .wcBar button:nth-child(3) {
+    display: none;
+  }
+  .wcMenu {
+    right: 2px;
+    max-width: 98%;
+    padding: 4px;
+  }
+  .wcMenu button {
+    width: 16%;
+    font-size: 10px;
+  }
+}

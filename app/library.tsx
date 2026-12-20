@@ -1,3 +1,4 @@
+import { recordWatch, readWatch, clock, part, type Watch } from "./history";
 import CinemaPlayer from "./CinemaPlayer";
 import { useEffect, useState, useRef } from "react";
 import { Play, ChevronLeft } from "lucide-react";
@@ -6,6 +7,7 @@ import { asFilm } from "./catalog";
 import { Film, art, artwork, portrait } from "./data";
 
 import movies from "./movies.json";
+import shows from "./shows.json";
 import links from "./aliases.json";
 import playback from "./playback.json";
 
@@ -26,7 +28,7 @@ type Row = [
   string,
 ];
 export function collection(en: boolean) {
-  return (movies as Row[]).map(
+  return ([...movies, ...shows] as Row[]).map(
     ([
       id,
       ru,
@@ -269,11 +271,23 @@ export function CatalogPlayer({
   film,
   en,
   profile,
+  requested,
 }: {
   film: Film;
   en: boolean;
   profile: string;
+  requested?: Watch;
 }) {
+  const [previous] = useState(
+    () => requested ?? readWatch(profile).find((x) => x.film[0] === film[0]),
+  );
+  const activated = useRef(false);
+  useEffect(() => {
+    if (requested && !activated.current) {
+      activated.current = true;
+      void activatePlayer();
+    }
+  }, []);
   const [data, setData] = useState<CatalogData | null>(null);
   const [active, setActive] = useState(false);
   const [season, setSeason] = useState(0);
@@ -359,11 +373,26 @@ export function CatalogPlayer({
       if (!response.ok) throw Error();
       const info: CatalogData = await response.json();
       setData(info);
-      setSeason(info.seasons[0]?.number || 0);
-      setEpisode(info.seasons[0]?.episodes[0] || 0);
-      setTranslation(info.translations[0]?.id || "");
-      if (info.kind === "movie")
-        await play(info, 0, 0, info.translations[0]?.id || "");
+      const selected = info.seasons.find(
+        (x) =>
+          x.number === previous?.season &&
+          x.episodes.includes(previous.episode),
+      );
+      const sn = selected?.number ?? info.seasons[0]?.number ?? 0;
+      const ep =
+        selected && previous
+          ? previous.episode
+          : (info.seasons[0]?.episodes[0] ?? 0);
+      const voice =
+        info.translations.find((x) => x.id === previous?.voice)?.id ??
+        info.translations[0]?.id ??
+        "";
+      setSeason(sn);
+      setEpisode(ep);
+      setTranslation(voice);
+      if (info.kind === "movie") await play(info, 0, 0, voice);
+      else if (selected && (requested || !previous?.done))
+        await play(info, sn, ep, voice);
     } catch {
       setError(
         en
@@ -379,7 +408,15 @@ export function CatalogPlayer({
     <div className="player catalogPlayer">
       {!active ? (
         <button className="primary" onClick={activatePlayer}>
-          <Play size={17} /> {en ? "Watch" : "Смотреть"}
+          <Play size={17} />{" "}
+          {previous && !previous.done
+            ? (en ? "Resume" : "Продолжить") +
+              " · " +
+              part(previous, en) +
+              clock(previous.position)
+            : en
+              ? "Watch"
+              : "Смотреть"}
         </button>
       ) : (
         <>
@@ -472,6 +509,18 @@ export function CatalogPlayer({
                 season,
                 episode,
               ])}
+              onPosition={(position, duration, done) =>
+                recordWatch(profile, {
+                  film,
+                  season,
+                  episode,
+                  voice: translation,
+                  position,
+                  duration,
+                  done,
+                  updated: Date.now(),
+                })
+              }
               key={stream}
               autoPlay
               playsInline
@@ -507,17 +556,24 @@ export function CardPlayback({
   film,
   en,
   profile,
+  requested,
 }: {
   film: Film;
   en: boolean;
   profile: string;
+  requested?: Watch;
 }) {
   const chapters = playbackFor(film[0]);
   return sources[film[0]] ? (
-    <Player film={film} en={en} profile={profile} />
+    <Player film={film} en={en} profile={profile} requested={requested} />
   ) : (
     <>
-      <CatalogPlayer film={film} en={en} profile={profile} />
+      <CatalogPlayer
+        film={film}
+        en={en}
+        profile={profile}
+        requested={requested}
+      />
       {chapters && (
         <details>
           <summary>{en ? "External links" : "Внешние ссылки"}</summary>
@@ -550,14 +606,16 @@ export function Player({
   film,
   en,
   profile,
+  requested,
 }: {
   film: Film;
   en: boolean;
   profile: string;
+  requested?: Watch;
 }) {
   const [src, title, by] = sources[film[0]];
   const id = profile + "-play-" + film[0];
-  const [playing, start] = useState(false),
+  const [playing, start] = useState(!!requested),
     [error, fail] = useState(false);
   const [time, set] = useState(() => {
     try {
@@ -566,12 +624,6 @@ export function Player({
       return 0;
     }
   });
-  const last = useRef(-1);
-  function store(n: number) {
-    try {
-      localStorage.setItem(id, String(n));
-    } catch {}
-  }
   return (
     <div className="player">
       {playing ? (
@@ -583,20 +635,21 @@ export function Player({
           preload="metadata"
           poster={art(film, true)}
           src={archive + src}
-          onLoadedMetadata={(e) => {
-            const el = e.currentTarget;
-            if (time && time < el.duration - 3) el.currentTime = time;
-          }}
-          onTimeUpdate={(e) => {
-            const el = e.currentTarget,
-              n = Math.floor(el.currentTime);
-            if (n !== last.current) {
-              last.current = n;
-              store(n >= el.duration - 3 ? 0 : n);
-            }
+          resumeKey={id}
+          onPosition={(position, duration, done) => {
+            recordWatch(profile, {
+              film,
+              season: 0,
+              episode: 0,
+              voice: "",
+              position,
+              duration,
+              done,
+              updated: Date.now(),
+            });
+            set(done ? 0 : position);
           }}
           onEnded={() => {
-            store(0);
             set(0);
             start(false);
           }}
@@ -619,7 +672,7 @@ export function Player({
               " · " +
               Math.floor(time / 60) +
               ":" +
-              String(time % 60).padStart(2, "0")
+              String(Math.floor(time % 60)).padStart(2, "0")
             : en
               ? "Watch"
               : "Смотреть"}

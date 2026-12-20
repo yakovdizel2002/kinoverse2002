@@ -1,4 +1,6 @@
 "use client";
+import { queueFlags, useLibrarySync } from "./librarySync";
+import { History, Meter, useHistory, clock, part, type Watch } from "./history";
 import { lookup, useCatalog } from "./catalog";
 import { englishFilms } from "./english";
 
@@ -60,7 +62,6 @@ import {
   Filmography,
   Person,
   collection,
-  normalize,
   CardPlayback,
   canWatch,
   CommunityScore,
@@ -68,6 +69,7 @@ import {
 } from "./library";
 import titles from "./ruTitles.json";
 import { asFilm } from "./catalog";
+import { buildIndex, searchTitles, remoteTitle } from "./search";
 import { playbackFor } from "./library";
 const Directory = lazy(() => import("./directory"));
 const ruFilms = [
@@ -83,18 +85,9 @@ function englishCatalog() {
     ...titles.map((x) => asFilm(x.en, true)),
   ]);
 }
-let searchIndex: Map<string, string> | undefined;
+let searchIndex: ReturnType<typeof buildIndex> | undefined;
 function getSearchIndex() {
-  if (!searchIndex) {
-    const enFilms = englishCatalog();
-    searchIndex = new Map(
-      ruFilms.map((f, i) => [
-        f[0],
-        normalize([f[1], f[8], enFilms[i][1]].join(" ")),
-      ]),
-    );
-  }
-  return searchIndex;
+  return (searchIndex ??= buildIndex(ruFilms, englishCatalog(), aliases));
 }
 const codes = new Map(Object.entries(aliases).map(([m, id]) => [id, m]));
 function Score({ film }: { film: Film }) {
@@ -123,7 +116,16 @@ export default function App() {
   const dialog = useRef<HTMLDialogElement>(null);
   const [en, language] = useState(false);
   const t = (ru: string, english: string) => (en ? english : ru);
-  const remote = useCatalog(en, tab === 1 || tab === 2 ? q.trim() : "");
+  const text = tab === 1 || tab === 2 ? q.trim() : "";
+  const matches = useMemo(
+    () => (text ? searchTitles(getSearchIndex(), text) : null),
+    [text],
+  );
+  const remote = useCatalog(
+    en,
+    matches ? remoteTitle(text, getSearchIndex(), matches) : text,
+    !!matches && !matches.size,
+  );
   const scores = useScores(revision);
   const [person, pickPerson] = useState<Person | null>(null);
   const [mode, section] = useState(0);
@@ -151,7 +153,12 @@ export default function App() {
     const remoteIds = new Set(trends.map((f) => f[0]));
     return { trends, films, visible, remoteIds };
   }, [base, notes, remote.items, tab, byId]);
+  const [requested, requestWatch] = useState<{
+    profile: string;
+    item: Watch;
+  }>();
   function open(f: Film | null) {
+    requestWatch(undefined);
     pickPerson(null);
     selectFilm(f ? canonical(f) : null);
   }
@@ -221,6 +228,44 @@ export default function App() {
     logout,
   } = useAccount();
   const key = account ? "wc1-" + account.id : "wc1";
+  const history = useHistory(key);
+  const librarySync = useLibrarySync(key, account?.telegramLinked);
+  const latest = useMemo(
+    () =>
+      new Map(
+        history
+          .slice()
+          .reverse()
+          .map((x) => [x.film[0], x]),
+      ),
+    [history],
+  );
+  const unfinished = history.filter(
+    (x) => !x.done && latest.get(x.film[0]) === x,
+  );
+  function resume(item: Watch) {
+    open(item.film);
+    requestWatch({ profile: key, item });
+  }
+  const [allHistory, showHistory] = useState(false);
+  const midnight = new Date();
+  midnight.setHours(0, 0, 0, 0);
+  const week = new Date(midnight);
+  week.setDate(week.getDate() - ((week.getDay() + 6) % 7));
+  const groups = [
+    {
+      title: t("Сегодня", "Today"),
+      rows: history.filter((x) => x.updated >= +midnight),
+    },
+    {
+      title: t("На этой неделе", "This week"),
+      rows: history.filter((x) => x.updated < +midnight && x.updated >= +week),
+    },
+    {
+      title: t("Ранее", "Earlier"),
+      rows: history.filter((x) => x.updated < +week),
+    },
+  ];
   const common = { t, en, films, open };
   const hero = films[featured[slide]];
   useEffect(() => {
@@ -242,34 +287,42 @@ export default function App() {
     } catch {
       warn(true);
     }
-  }, [key, account, serverRatings]);
+  }, [key, account, serverRatings, librarySync.revision]);
   useEffect(() => {
     if ((movie || person) && dialog.current) dialog.current.scrollTop = 0;
-    if (movie || person) dialog.current?.showModal();
-    else dialog.current?.close();
+    if (movie || person) {
+      dialog.current?.showModal();
+      if (requested && !person)
+        dialog.current
+          ?.querySelector(".player")
+          ?.scrollIntoView({ block: "center" });
+    } else dialog.current?.close();
   }, [movie, person]);
   function update(f: Film, patch: Note) {
     if (!account && ("rating" in patch || "review" in patch)) return;
     if (account && ("rating" in patch || "review" in patch)) {
       saveRating(f[0], patch.rating, patch.review);
     }
+    const time=Date.now();
     const fresh = {
       ...notes,
       [f[0]]: {
         ...notes[f[0]],
         ...patch,
         film: f[10] ? f : undefined,
-        time: Date.now(),
+        time,
       },
     };
     setNotes(fresh);
     try {
       localStorage.setItem(key, JSON.stringify(fresh));
+      queueFlags(key, f, patch, time);
     } catch {
       warn(true);
     }
   }
   function navigate(i: number, k = 0) {
+    showHistory(false);
     go(i);
     section(0);
     pick(k);
@@ -300,12 +353,24 @@ export default function App() {
     );
   }
   function card(f: Film) {
+    const watched = latest.get(f[0]);
     return (
       <article key={f[0]}>
         <button className="card" onClick={() => open(f)}>
           <div className="poster">
             <img {...artwork(f)} alt="" />
             <Score film={f} />
+            {watched && (
+              <>
+                <span className="watchBadge">
+                  {part(watched, en)}
+                  {watched.done
+                    ? t("Просмотрено", "Watched")
+                    : clock(watched.position)}
+                </span>
+                <Meter item={watched} en={en} />
+              </>
+            )}
           </div>
           <strong>{f[1]}</strong>
           <small>
@@ -347,7 +412,7 @@ export default function App() {
       </section>
     );
   }
-  const searchTerm = normalize(q);
+
   useEffect(() => {
     if (tab !== 1 && tab !== 2) return;
     const timer = setTimeout(getSearchIndex, 100);
@@ -361,20 +426,24 @@ export default function App() {
             (f) =>
               (tab === 3 || !playable || playbackFor(f[0])) &&
               (tab !== 3 || note(f)[fields[list]]) &&
-              (!kind || f[3] === kind) &&
+              (!kind ||
+                f[3] === kind ||
+                (kind === 2 &&
+                  (f[0].startsWith("t") ||
+                    codes.get(f[0])?.startsWith("t")))) &&
               (!genre || genre === f[4]) &&
               (!country || country === f[9]) &&
               (!year || year === String(f[2])) &&
-              (!q.trim() ||
-                remoteIds.has(f[0]) ||
-                getSearchIndex().get(f[0])?.includes(searchTerm)),
+              (!matches || remoteIds.has(f[0]) || matches.has(f[0])),
           )
           .sort((a, b) =>
             sort === t("По рейтингу", "Top rated")
               ? b[5] - a[5]
               : sort === t("Сначала новые", "Newest first")
                 ? b[2] - a[2]
-                : 0,
+                : matches
+                  ? (matches.get(b[0]) ?? 70) - (matches.get(a[0]) ?? 70)
+                  : 0,
           );
   function filter(
     label: string,
@@ -517,6 +586,22 @@ export default function App() {
                 </button>
               </div>
             </div>
+            {!!unfinished.length && (
+              <section>
+                <div className="watchHeading">
+                  <h2>{t("Продолжить просмотр", "Continue watching")}</h2>
+                  <button
+                    onClick={() => {
+                      navigate(4);
+                      showHistory(true);
+                    }}
+                  >
+                    {t("История", "History")} →
+                  </button>
+                </div>
+                <History items={unfinished} en={en} onPlay={resume} />
+              </section>
+            )}
             {row(
               t("Сейчас в тренде", "Trending now"),
               trends.length ? trends : popular.map((i) => films[i]),
@@ -539,8 +624,26 @@ export default function App() {
           </>
         ) : (
           <>
-            <h1>{sections[tab]}</h1>
-            {tab === 4 ? (
+            <h1>
+              {allHistory
+                ? t("История просмотра", "Watch history")
+                : sections[tab]}
+            </h1>
+            {allHistory ? (
+              <>
+                <button onClick={() => showHistory(false)}>
+                  ← {sections[4]}
+                </button>
+                {groups.map((g) =>
+                  g.rows.length ? (
+                    <section key={g.title}>
+                      <h2 className="watchGroup">{g.title}</h2>
+                      <History items={g.rows} en={en} grid onPlay={resume} />
+                    </section>
+                  ) : null,
+                )}
+              </>
+            ) : tab === 4 ? (
               <>
                 <div className="authHeader">
                   <Author person={account || { name: t("Гость", "Guest") }} />
@@ -554,6 +657,22 @@ export default function App() {
                     </button>
                   )}
                 </div>
+                {account && librarySync.failed && (
+                  <p role="status">
+                    {t(
+                      "Данные на этом устройстве. Повторим синхронизацию автоматически.",
+                      "Saved on this device. Sync will retry automatically.",
+                    )}
+                  </p>
+                )}
+                {!!history.length && (
+                  <div className="watchHeading">
+                    <button onClick={() => showHistory(true)}>
+                      {t("История просмотра", "Watch history")} ·{" "}
+                      {history.length} →
+                    </button>
+                  </div>
+                )}
                 {account ? (
                   <div className="authMeta">
                     {account.telegramLinked ? (
@@ -691,9 +810,10 @@ export default function App() {
                           <Search />
                           <input
                             autoFocus={tab === 1}
+                            maxLength={100}
                             placeholder={t(
-                              "Название на русском или английском",
-                              "Title in English or Russian",
+                              "Название или часть названия",
+                              "Title or part of a title",
                             )}
                             value={q}
                             onChange={(e) => query(e.target.value)}
@@ -880,7 +1000,10 @@ export default function App() {
                     : movie[7] || t("Загружаем описание…", "Loading synopsis…")}
                 </p>
                 <CardPlayback
-                  key={key + movie[0]}
+                  key={JSON.stringify([key, movie[0]])}
+                  requested={
+                    requested?.profile === key ? requested.item : undefined
+                  }
                   profile={key}
                   film={movie}
                   en={en}

@@ -10,7 +10,11 @@ const {CommunityScore,actorCount,collection,sources,aliases,Player,playbackFor,c
 const films=collection(false)
 const actors=createRequire(import.meta.url)("./app/artists.json")
 assert.equal(new Set(actors.map(a=>a[0])).size,actorCount)
-assert.equal(new Set(films.map(f=>f[0])).size,1000)
+assert.equal(new Set(films.map(f=>f[0])).size,films.length)
+const topFilms=createRequire(import.meta.url)("./top-films.json")
+const ids=new Set(films.map(f=>f[0]))
+assert.equal(new Set(topFilms).size,2000)
+assert.ok(topFilms.every(id=>id.startsWith('m')&&(ids.has(id)||aliases[id])))
 assert.deepEqual(collection(true).map(f=>f[0]),films.map(f=>f[0]))
 assert.ok(films.every(f=>!aliases[f[0]]&&f[1]&&f[10]))
 const film=films[0]
@@ -68,3 +72,48 @@ assert.doesNotMatch(anime,/play\/embed|<iframe/)
 assert.doesNotMatch(anime,/Мосфильм|<iframe/)
 assert.equal(playbackFor('t46260'),undefined)
 console.log(rows.length,'RU titles',videoIds.length,'videos')
+
+const historyBundle=await build({entryPoints:['app/history.tsx'],bundle:true,platform:'node',external:['react','react/jsx-runtime'],format:'cjs',write:false})
+const historyModule={exports:{}},cache=new Map()
+new Function('module','require','localStorage','window',historyBundle.outputFiles[0].text)(
+  historyModule,createRequire(import.meta.url),
+  {getItem:k=>cache.get(k),setItem:(k,v)=>cache.set(k,v)},new EventTarget())
+const {readWatch,recordWatch,History,clock}=historyModule.exports
+const progress={film,season:3,episode:2,voice:"dub",position:12.4,duration:30,updated:1,done:false}
+recordWatch("guest",progress)
+recordWatch("guest",{...progress,episode:3,updated:2})
+recordWatch("guest",{...progress,position:30,done:true,updated:3})
+assert.equal(readWatch("account").length,0)
+const historyRows=readWatch("guest")
+assert.deepEqual(historyRows.map(x=>[x.episode,x.done]),[[2,true],[3,false]])
+assert.equal(clock(3672),"1:01:12")
+const historyView=render(h(History,{items:historyRows,en:false,onPlay:()=>{}}))
+assert.match(historyView,/С3 · Э2 · Просмотрено/)
+assert.match(historyView,/С3 · Э3 · 00:12 \/ 00:30/)
+assert.match(historyView,/aria-valuenow="100"/)
+console.log("Watch history checks passed")
+
+const searchBundle=await build({stdin:{contents:'export * from "./app/search";export {films} from "./app/data";export {extra} from "./app/cast";export {englishFilms} from "./app/english";',resolveDir:process.cwd()},bundle:true,platform:'node',write:false})
+const searchModule={exports:{}}
+new Function('module','require',searchBundle.outputFiles[0].text)(searchModule,createRequire(import.meta.url))
+const {buildIndex,searchTitles,remoteTitle,fallbackTerms,films:originals,extra,englishFilms}=searchModule.exports
+const catalog=[...originals,...extra[0],...films]
+const index=buildIndex(catalog,[...englishFilms,...extra[1],...collection(true)],aliases)
+const fullIds=new Set([...catalog.map(f=>f[0]),...rows.map(r=>r.ru.id)])
+assert.equal(fullIds.size,catalog.length+rows.length)
+assert.ok(topFilms.every(id=>fullIds.has(aliases[id]||id)))
+for(const [query,id] of Object.entries({
+  'соус парк':'t2190','сауспарк':'t2190','саус прак':'t2190','south prk':'t2190',
+  'ыщгер зфкл':'t2190','юж парк':'t2190','нарута':'t46260','ван пис':'t37854',
+  'игра престлов':'0944947','интреселлар':'0816692','аватра':'m19995',
+  'потер гари':'m671','гар пот':'m671','braking bad':'0903747','рек и морти':'t60625',
+  'атака тит':'2560140','гладиатр':'m98','titanic':'m597','гамп форрест':'m13'
+})){
+ const hits=searchTitles(index,query)
+ const best=[...hits].sort((a,b)=>b[1]-a[1])[0]
+ assert.equal(best?.[0],id,query)
+}
+assert.equal(remoteTitle("соус парк",index,searchTitles(index,"соус парк")),"South Park")
+assert.equal(searchTitles(index,"   ...").size,0)
+assert.deepEqual(fallbackTerms('Забытый перулок'),['забытый','перулок'])
+console.log('Search checks passed;',fullIds.size,'unique titles, including all 2000 top films')
