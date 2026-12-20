@@ -1,4 +1,5 @@
 "use client";
+import { pickRecommendations } from "./recommendations";
 import { queueFlags, useLibrarySync } from "./librarySync";
 import { History, Meter, useHistory, clock, part, type Watch } from "./history";
 import { lookup, useCatalog } from "./catalog";
@@ -105,6 +106,7 @@ export default function App() {
     [selected, selectFilm] = useState<Film | null>(null);
   const [notes, setNotes] = useState<Record<string, Note>>({}),
     [warning, warn] = useState(false);
+  const [notesOwner, setNotesOwner] = useState("");
   const [kind, pick] = useState(0),
     [q, query] = useState(""),
     [genre, setGenre] = useState(""),
@@ -230,6 +232,10 @@ export default function App() {
   const key = account ? "wc1-" + account.id : "wc1";
   const history = useHistory(key);
   const librarySync = useLibrarySync(key, account?.telegramLinked);
+  const related = useMemo(
+    () => notesOwner === key ? pickRecommendations(base, history, notes, aliases, en) : null,
+    [base, history, notes, notesOwner, key, en],
+  );
   const latest = useMemo(
     () =>
       new Map(
@@ -266,6 +272,23 @@ export default function App() {
       rows: history.filter((x) => x.updated < +week),
     },
   ];
+  const relatedShelf = related && (
+    <section className="relatedShelf" aria-labelledby="related-title">
+      <h2 id="related-title">
+        {t("Похоже на", "Similar to")} {en ? `“${related.anchor[1]}”` : `«${related.anchor[1]}»`}
+      </h2>
+      <ul className="relatedCards">
+        {related.items.map(({ film, why }) => (
+          <li key={film[0]}>
+            <button type="button" className="relatedCard" onClick={() => open(film)}>
+              <img {...artwork(film)} alt="" />
+              <span><strong>{film[1]}</strong><small>{why}</small></span>
+            </button>
+          </li>
+        ))}
+      </ul>
+    </section>
+  );
   const common = { t, en, films, open };
   const hero = films[featured[slide]];
   useEffect(() => {
@@ -284,7 +307,9 @@ export default function App() {
       } else {
         setNotes(localData);
       }
+      setNotesOwner(key);
     } catch {
+      setNotesOwner("");
       warn(true);
     }
   }, [key, account, serverRatings, librarySync.revision]);
@@ -632,7 +657,7 @@ export default function App() {
             {allHistory ? (
               <>
                 <button onClick={() => showHistory(false)}>
-                  ← {sections[4]}
+                  ← {sections[tab]}
                 </button>
                 {groups.map((g) =>
                   g.rows.length ? (
@@ -642,6 +667,7 @@ export default function App() {
                     </section>
                   ) : null,
                 )}
+                {relatedShelf}
               </>
             ) : tab === 4 ? (
               <>
@@ -793,6 +819,15 @@ export default function App() {
                 ) : (
                   <>
                     {tab === 3 ? (
+                      <>
+                      {!!history.length && (
+                        <div className="watchHeading">
+                          <button type="button" onClick={() => { showHistory(true); window.scrollTo(0, 0); }}>
+                            {t("История просмотра", "Watch history")} · {history.length} →
+                          </button>
+                        </div>
+                      )}
+                      {relatedShelf}
                       <div className="chips">
                         {lists.map((l, i) => (
                           <button
@@ -804,6 +839,7 @@ export default function App() {
                           </button>
                         ))}
                       </div>
+                      </>
                     ) : (
                       <>
                         <label>

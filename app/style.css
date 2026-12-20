@@ -1035,3 +1035,39 @@ form small {
   font-size: 13px;
   margin: 0;
 }
+
+.relatedShelf { margin: 20px 0 25px; }
+.relatedShelf h2 { margin: 0 0 12px; }
+.relatedCards {
+  list-style: none;
+  padding: 0;
+  margin: 0;
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(240px, 100%), 1fr));
+  gap: 8px;
+}
+.relatedCards li { min-width: 0; }
+.relatedCard {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  min-height: 84px;
+  width: 100%;
+  height: 100%;
+  padding: 8px;
+  text-align: left;
+  border-radius: 12px;
+  background: #211e2c;
+}
+.relatedCard img {
+  flex: 0 0 46px;
+  width: 46px;
+  height: 68px;
+  object-fit: cover;
+  border-radius: 6px;
+  background: #352950;
+}
+.relatedCard strong, .relatedCard small { display: block; overflow-wrap: anywhere; }
+.relatedCard small { margin-top: 4px; color: #d3cadf; }
+.relatedCard:hover { background: #2e2840; }
+.relatedCard:focus-visible { outline: 2px solid #d5bdff; outline-offset: 2px; }
