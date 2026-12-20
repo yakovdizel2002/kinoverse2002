@@ -28,7 +28,6 @@ import {
   createPartyRoom,
   getPartyRoom,
 } from "./watchParty";
-import "./WatchPartyRoom.css";
 
 type CatalogData = {
   kind: "movie" | "series";

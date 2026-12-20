@@ -1,0 +1,123 @@
+.watchList {
+  display: grid;
+  grid-auto-flow: column;
+  grid-auto-columns: clamp(138px, 40vw, 155px);
+  overflow-x: auto;
+  gap: 16px;
+  scroll-snap-type: x proximity;
+  padding: 3px 0 12px;
+  scrollbar-width: thin;
+  scrollbar-color: #443757 transparent;
+}
+.watchGrid {
+  grid-auto-flow: row;
+  grid-template-columns: repeat(auto-fill, minmax(min(100%, 150px), 1fr));
+}
+.watchTile {
+  display: block;
+  min-width: 0;
+  text-align: left;
+  scroll-snap-align: start;
+}
+.watchThumb {
+  display: block;
+  position: relative;
+  background: #211e2c;
+  aspect-ratio: 2/3;
+  overflow: hidden;
+  border-radius: 13px;
+}
+.watchThumb img {
+  width: 100%;
+  height: 100%;
+  display: block;
+  object-fit: cover;
+}
+.watchTime,
+.watchBadge {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  position: absolute;
+  bottom: 10px;
+  right: 9px;
+  padding: 4px 7px;
+  border-radius: 6px;
+  background: #090811dc;
+  color: white;
+  font:
+    700 12px Arial,
+    sans-serif;
+  font-variant-numeric: tabular-nums;
+}
+.watchMeter {
+  display: block;
+  position: absolute;
+  bottom: 0;
+  left: 0;
+  right: 0;
+  height: 4px;
+  background: #ffffff50;
+}
+.watchMeter i {
+  display: block;
+  height: 100%;
+  background: #a777ff;
+}
+.watchCopy {
+  display: block;
+  padding: 9px 1px 0;
+  min-width: 0;
+}
+.watchCopy strong,
+.watchCopy > span {
+  display: block;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.watchCopy > span {
+  margin-top: 4px;
+  color: #b8b2c8;
+  font-size: 13px;
+  font-variant-numeric: tabular-nums;
+}
+.watchTile:hover .watchThumb {
+  box-shadow: 0 0 0 2px #a777ff;
+}
+.watchGroup {
+  margin: 18px 0 10px;
+  color: #c0bbcd;
+  font-size: 15px;
+}
+.watchHeading {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin: 26px 0 14px;
+}
+.watchHeading h2 {
+  margin: 0;
+}
+.watchHeading button {
+  color: #c3a5ff;
+  font-size: 13px;
+}
+@media (max-width: 550px) {
+  .watchGrid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 16px 12px;
+  }
+  .watchCopy > span {
+    font-size: 12px;
+    white-space: normal;
+  }
+  .watchHeading h2 {
+    font-size: 19px;
+  }
+  .watchBadge {
+    font-size: 10px;
+    right: 5px;
+  }
+}

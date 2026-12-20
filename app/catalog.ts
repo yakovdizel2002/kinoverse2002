@@ -1,3 +1,4 @@
+import { buildIndex, searchTitles, fallbackTerms } from "./search";
 import { useEffect, useState } from "react";
 import { Film } from "./data";
 import { apiURL } from "./endpoints";
@@ -88,7 +89,7 @@ export async function lookup(
   if (!r.ok) throw Error();
   return r.json();
 }
-export function useCatalog(en: boolean, search: string) {
+export function useCatalog(en: boolean, search: string, tryFallback = false) {
   const key = (en ? "en" : "ru") + "-" + search;
   const [state, set] = useState<{
     key: string;
@@ -115,12 +116,39 @@ export function useCatalog(en: boolean, search: string) {
             q: search.slice(0, 100),
             page: String(page),
           });
-          const res = await fetch(apiURL + "?" + params, {
-            signal: abort.signal,
-          });
-          if (!res.ok) throw Error();
-          const data = await res.json();
-          const items = data.items.map((x: Item) => asFilm(x, en));
+          async function load(q: string) {
+            params.set("q", q.slice(0, 100));
+            const res = await fetch(apiURL + "?" + params, {
+              signal: abort.signal,
+            });
+            if (!res.ok) throw Error();
+            const data = await res.json();
+            return {
+              more: Boolean(data.more),
+              items: (data.items as Item[]).map((x) => asFilm(x, en)),
+            };
+          }
+          const data = await load(search);
+          let items = data.items;
+          if (
+            tryFallback &&
+            page === 1 &&
+            !items.length &&
+            !abort.signal.aborted
+          ) {
+            for (const term of fallbackTerms(search)) {
+              const candidates = (await load(term)).items;
+              const hits = searchTitles(
+                buildIndex(candidates, candidates, {}),
+                search,
+              );
+              items = candidates
+                .filter((f) => hits.has(f[0]))
+                .sort((a, b) => hits.get(b[0])! - hits.get(a[0])!);
+              if (items.length || abort.signal.aborted) break;
+            }
+            data.more = false;
+          }
           if (!abort.signal.aborted)
             set((prev) => ({
               key,
@@ -134,13 +162,13 @@ export function useCatalog(en: boolean, search: string) {
           if (!abort.signal.aborted) wait(false);
         }
       },
-      search ? 400 : 0,
+      search ? 300 : 0,
     );
     return () => {
       clearTimeout(timer);
       abort.abort();
     };
-  }, [key, request, en, search, page]);
+  }, [key, request, en, search, page, tryFallback]);
   return {
     items: state.key === key ? state.items : [],
     pending,

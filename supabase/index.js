@@ -319,6 +319,26 @@ async function pickUniqueUsername(db, desired, excludeId = null) {
   return null;
 }
 
+function validChange(change) {
+  if (!change || typeof change.key !== "string" ||
+      !Number.isSafeInteger(change.stamp) || change.stamp < 1) return false;
+  const [field, id, season, episode, ...rest] = change.key.split(":");
+  if (!/^(?:[mt][1-9]\d{0,8}|\d{7,9})$/.test(id) || rest.length) return false;
+  const v = change.value;
+  if (!v || typeof v !== "object" || JSON.stringify(v).length > 7000) return false;
+  if (v.film !== undefined && (!Array.isArray(v.film) || v.film[0] !== id ||
+      v.film.length < 10 || v.film.length > 12 || typeof v.film[1] !== "string" ||
+      !v.film.every(x => x == null || typeof x === "string" || Number.isFinite(x)))) return false;
+  if (field !== "watch") {
+    return ["like","seen","want"].includes(field) && season === undefined && typeof v.active === "boolean";
+  }
+  if (!/^\d{1,6}$/.test(season) || !/^\d{1,6}$/.test(episode) ||
+      !Number.isFinite(v.position) || v.position < 0 || v.position > 1e7) return false;
+  if (!v.film) return v.duration === undefined && change.stamp === 1;
+  return Number.isFinite(v.duration) && v.duration > 0 && v.position <= v.duration &&
+    typeof v.done === "boolean" && typeof v.voice === "string" && v.voice.length <= 512;
+}
+
 async function extractTg(data) {
   if (data.initData) return await identify(data.initData);
   if (data.widgetData) return await verifyWidgetData(data.widgetData);
@@ -563,6 +583,18 @@ Deno.serve(async (req) => {
       } catch {
         if (data.action !== "feed") return fail(401, "Не удалось проверить подпись Telegram");
       }
+    }
+
+    if (data.action === "library") {
+      if (!meRow) return fail(401, "Войди в профиль");
+      if (data.profile !== String(meRow.id)) return fail(409, "Профиль изменился");
+      const changes = data.changes ?? [];
+      if (!Array.isArray(changes) || changes.length > 32 || !changes.every(validChange) ||
+          new Set(changes.map(c => c.key)).size !== changes.length) return fail(400, "Некорректная запись");
+      const { data: entries } = await db.rpc("wc_sync_library", {
+        p_owner: meRow.id, p_changes: changes, p_read: data.read === true,
+      }).throwOnError();
+      return Response.json({ entries }, { headers: cors });
     }
 
     if (data.action === "me") {

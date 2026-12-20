@@ -1,0 +1,4 @@
+[functions.wc-series]
+# Neither Telegram nor the scheduler uses a user JWT.
+# The handler checks separate server-only secrets on their respective routes.
+verify_jwt = false

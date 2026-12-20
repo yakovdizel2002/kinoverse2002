@@ -3,7 +3,9 @@ import "@fontsource/manrope/cyrillic-600.css";
 import "@fontsource/manrope/latin-800.css";
 import "@fontsource/manrope/cyrillic-800.css";
 import "./style.css";
+import "./history.css";
 import "./CinemaPlayer.css";
+import "./WatchPartyRoom.css";
 export const metadata = {
   title: "WCinema · @WCinemaBot",
   description: "Кино, сериалы и аниме в Telegram",

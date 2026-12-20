@@ -13,7 +13,6 @@ import {
   LoaderCircle,
   Settings2,
 } from "lucide-react";
-
 function stamp(value: number) {
   const s = Math.floor(value || 0),
     pad = (v: number) => String(v).padStart(2, "0");
@@ -24,15 +23,23 @@ function stamp(value: number) {
     pad(s % 60)
   );
 }
+type MobileVideo = HTMLVideoElement & {
+  webkitEnterFullscreen?: () => void;
+  webkitPresentationMode?: string;
+  webkitSupportsPresentationMode?: (mode: string) => boolean;
+  webkitSetPresentationMode?: (mode: string) => void;
+};
 type Props = VideoHTMLAttributes<HTMLVideoElement> & {
   en: boolean;
   caption: string;
   resumeKey?: string;
+  onPosition?: (position: number, duration: number, done: boolean) => void;
 };
 export default function CinemaPlayer({
   en,
   caption,
   resumeKey,
+  onPosition,
   ...props
 }: Props) {
   const video = useRef<HTMLVideoElement>(null),
@@ -47,7 +54,8 @@ export default function CinemaPlayer({
     [full, expand] = useState(false),
     [menu, settings] = useState(false),
     [hidden, hide] = useState(false),
-    [pip, allowPip] = useState(false),
+    [pip, setPip] = useState(false),
+    [mode, setMode] = useState<"inline" | "wide" | "mini">("inline"),
     [quality, resolution] = useState(0);
   const timer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined),
     last = useRef(0);
@@ -58,17 +66,48 @@ export default function CinemaPlayer({
     timer.current = setTimeout(() => hide(true), 2700);
   }
   useEffect(() => {
-    const sync = () => expand(document.fullscreenElement === box.current);
+    const v = video.current as MobileVideo;
+    const sync = () => {
+      expand(document.fullscreenElement === box.current);
+      setPip(
+        document.pictureInPictureElement === v ||
+          v.webkitPresentationMode === "picture-in-picture",
+      );
+      wake();
+    };
     document.addEventListener("fullscreenchange", sync);
-    allowPip(
-      !!document.pictureInPictureEnabled &&
-        !!video.current?.requestPictureInPicture,
-    );
+    const events = [
+      "enterpictureinpicture",
+      "leavepictureinpicture",
+      "webkitpresentationmodechanged",
+      "webkitendfullscreen",
+    ];
+    events.forEach((name) => v.addEventListener(name, sync));
     return () => {
+      events.forEach((name) => v.removeEventListener(name, sync));
       document.removeEventListener("fullscreenchange", sync);
       clearTimeout(timer.current);
     };
   }, []);
+  useEffect(() => {
+    if (mode === "inline") return;
+    const exit = (e: Event) => {
+      e.preventDefault();
+      e.stopPropagation();
+      setMode("inline");
+      wake();
+    };
+    const escape = (e: KeyboardEvent) => {
+      if (e.key === "Escape") exit(e);
+    };
+    const dialog = box.current?.closest("dialog");
+    dialog?.addEventListener("cancel", exit);
+    document.addEventListener("keydown", escape, true);
+    return () => {
+      dialog?.removeEventListener("cancel", exit);
+      document.removeEventListener("keydown", escape, true);
+    };
+  }, [mode]);
   useEffect(() => {
     const v = video.current;
     if (v && props.autoPlay) void v.play().catch(() => wait(false));
@@ -124,6 +163,41 @@ export default function CinemaPlayer({
     }, 500);
     return () => clearInterval(id);
   }, [props.src]);
+  const started = useRef(false),
+    sent = useRef(-1);
+  function checkpoint(v: HTMLVideoElement, ended = false) {
+    if (
+      !started.current ||
+      recoverAt.current !== null ||
+      !Number.isFinite(v.duration) ||
+      v.duration <= 0 ||
+      v.readyState < 1 ||
+      v.error
+    )
+      return;
+    const n = Math.min(v.currentTime, v.duration);
+    if (n <= 0 && !ended) return;
+    const done =
+      ended || v.ended || v.duration - n <= Math.min(5, v.duration * 0.02);
+    if (sent.current === (done ? v.duration : n)) return;
+    sent.current = done ? v.duration : n;
+    save(done ? 0 : n);
+    onPosition?.(done ? v.duration : n, v.duration, done);
+  }
+  useEffect(() => {
+    const v = video.current!;
+    const flush = () => checkpoint(v);
+    const visibility = () => {
+      if (document.hidden) flush();
+    };
+    window.addEventListener("pagehide", flush);
+    document.addEventListener("visibilitychange", visibility);
+    return () => {
+      flush();
+      window.removeEventListener("pagehide", flush);
+      document.removeEventListener("visibilitychange", visibility);
+    };
+  }, [resumeKey]);
   function toggle() {
     const v = video.current!;
     if (stuck) {
@@ -139,16 +213,77 @@ export default function CinemaPlayer({
     if (duration) v.currentTime = Math.max(0, Math.min(duration, n));
     wake();
   }
-  function fullscreen() {
-    const v = video.current as HTMLVideoElement & {
-      webkitEnterFullscreen?: () => void;
-    };
-    if (document.fullscreenElement) void document.exitFullscreen();
-    else if (box.current?.requestFullscreen)
-      void box.current
-        .requestFullscreen()
-        .catch(() => v.webkitEnterFullscreen?.());
-    else v.webkitEnterFullscreen?.();
+  async function fullscreen() {
+    wake();
+    settings(false);
+    if (mode === "wide") {
+      setMode("inline");
+      return;
+    }
+    const v = video.current as MobileVideo;
+    const el = box.current!;
+    setMode("inline");
+    if (document.fullscreenElement) {
+      await document.exitFullscreen().catch(() => {});
+      return;
+    }
+    try {
+      if (document.fullscreenEnabled && el.requestFullscreen) {
+        await el.requestFullscreen();
+        return;
+      }
+    } catch {
+      /* Embedded browsers can deny fullscreen despite advertising support. */
+    }
+    try {
+      if (v.webkitEnterFullscreen && v.readyState >= 1) {
+        v.webkitEnterFullscreen();
+        return;
+      }
+    } catch {
+      /* Use the entire viewport below. */
+    }
+    if (box.current) setMode("wide");
+  }
+  async function windowMode() {
+    wake();
+    settings(false);
+    const v = video.current as MobileVideo;
+    if (mode === "mini") {
+      setMode("inline");
+      return;
+    }
+    if (document.pictureInPictureElement === v) {
+      await document.exitPictureInPicture().catch(() => {});
+      return;
+    }
+    if (v.webkitPresentationMode === "picture-in-picture") {
+      v.webkitSetPresentationMode?.("inline");
+      return;
+    }
+    setMode("inline");
+    try {
+      if (document.pictureInPictureEnabled && v.requestPictureInPicture) {
+        await v.requestPictureInPicture();
+        return;
+      }
+    } catch {
+      /* Some mobile WebViews reject system PiP. */
+    }
+    try {
+      if (
+        v.webkitSetPresentationMode &&
+        v.webkitSupportsPresentationMode?.("picture-in-picture")
+      ) {
+        v.webkitSetPresentationMode("picture-in-picture");
+        return;
+      }
+    } catch {
+      /* Keep playback inside the app. */
+    }
+    if (document.fullscreenElement)
+      await document.exitFullscreen().catch(() => {});
+    if (box.current) setMode("mini");
   }
   function save(n: number) {
     if (resumeKey)
@@ -171,6 +306,8 @@ export default function CinemaPlayer({
   const label = playing ? t("Пауза", "Pause") : t("Смотреть", "Play");
   return (
     <div
+      data-view={mode}
+      onPointerDown={wake}
       className={"wcScreen" + (quiet ? " wcQuiet" : "")}
       ref={box}
       role="group"
@@ -238,11 +375,13 @@ export default function CinemaPlayer({
           if (resumeKey)
             try {
               const pos = Number(localStorage.getItem(resumeKey));
-              if (pos > 0 && pos < v.duration - 5) v.currentTime = pos;
+              if (pos > 0 && pos < v.duration - Math.min(5, v.duration * 0.02))
+                v.currentTime = pos;
             } catch {}
           props.onLoadedMetadata?.(e);
         }}
         onPlaying={() => {
+          started.current = true;
           setStuck(false);
           play(true);
           wait(false);
@@ -251,8 +390,12 @@ export default function CinemaPlayer({
         onCanPlay={() => wait(false)}
         onWaiting={() => wait(true)}
         onSeeking={() => wait(true)}
-        onSeeked={() => wait(false)}
-        onPause={() => {
+        onSeeked={(e) => {
+          wait(false);
+          checkpoint(e.currentTarget);
+        }}
+        onPause={(e) => {
+          checkpoint(e.currentTarget);
           play(false);
           wait(false);
         }}
@@ -270,7 +413,9 @@ export default function CinemaPlayer({
         }
         onEnded={(e) => {
           play(false);
+          checkpoint(e.currentTarget, true);
           save(0);
+          started.current = false;
           props.onEnded?.(e);
         }}
         onProgress={progress}
@@ -281,12 +426,10 @@ export default function CinemaPlayer({
           if (
             recoverAt.current === null &&
             v.readyState >= 1 &&
-            Math.abs(last.current - v.currentTime) >= 2
+            Math.abs(last.current - v.currentTime) >= 5
           ) {
             last.current = v.currentTime;
-            save(
-              v.currentTime > v.duration - 5 ? 0 : Math.floor(v.currentTime),
-            );
+            checkpoint(v);
           }
           props.onTimeUpdate?.(e);
         }}
@@ -416,27 +559,29 @@ export default function CinemaPlayer({
           >
             {rate === 1 ? <Settings2 /> : rate + "×"}
           </button>
-          {pip && (
-            <button
-              type="button"
-              aria-label={t("Картинка в картинке", "Picture in picture")}
-              onClick={() => {
-                void (
-                  document.pictureInPictureElement
-                    ? document.exitPictureInPicture()
-                    : video.current!.requestPictureInPicture()
-                ).catch(() => {});
-              }}
-            >
-              <PictureInPicture2 />
-            </button>
-          )}
           <button
             type="button"
-            aria-label={t("Полный экран", "Fullscreen")}
+            aria-pressed={pip || mode === "mini"}
+            aria-label={
+              pip || mode === "mini"
+                ? t("Вернуть в плеер", "Return to player")
+                : t("Картинка в картинке", "Picture in picture")
+            }
+            onClick={windowMode}
+          >
+            <PictureInPicture2 />
+          </button>
+          <button
+            type="button"
+            aria-pressed={full || mode === "wide"}
+            aria-label={
+              full || mode === "wide"
+                ? t("Свернуть", "Exit fullscreen")
+                : t("Полный экран", "Fullscreen")
+            }
             onClick={fullscreen}
           >
-            {full ? <Minimize /> : <Maximize />}
+            {full || mode === "wide" ? <Minimize /> : <Maximize />}
           </button>
         </div>
       </div>
