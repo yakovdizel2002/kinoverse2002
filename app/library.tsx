@@ -1,15 +1,16 @@
 import { useEffect, useState, useRef } from "react";
 import { Play, ChevronLeft } from "lucide-react";
-import { apiURL, asFilm } from "./tmdb";
-import { Film, art } from "./data";
-import artists from "./artists.json";
+import { apiURL, communityURL } from "./endpoints";
+import { asFilm } from "./catalog";
+import { Film, art, artwork, portrait } from "./data";
+
 import movies from "./movies.json";
 import links from "./aliases.json";
 import playback from "./playback.json";
 
 export const aliases: Record<string, string> = links;
 export type Person = [number, string, string, string];
-export const actors = artists as Person[];
+export const actorCount = 2000;
 type Row = [
   string,
   string,
@@ -64,54 +65,6 @@ export function normalize(s: string) {
     .replace(/[^\p{L}\p{N}]/gu, "");
 }
 type Props = { en: boolean; open: (film: Film) => void };
-export function Directory({
-  en,
-  pick,
-}: {
-  en: boolean;
-  pick: (p: Person) => void;
-}) {
-  const [q, set] = useState(""),
-    [limit, more] = useState(48);
-  const found = actors.filter((a) =>
-    normalize(a[1] + " " + a[2]).includes(normalize(q)),
-  );
-  return (
-    <>
-      <label>
-        <input
-          value={q}
-          type="search"
-          onChange={(e) => {
-            set(e.target.value);
-            more(48);
-          }}
-          placeholder={en ? "Search by name" : "Найти по имени или фамилии"}
-        />
-      </label>
-      <small>
-        {en ? "Actors" : "Актёры"} · {found.length}
-      </small>
-      <div className="peopleGrid">
-        {found.slice(0, limit).map((a) => (
-          <button key={a[0]} onClick={() => pick(a)}>
-            <img
-              alt=""
-              loading="lazy"
-              src={"https://image.tmdb.org/t/p/w185" + a[3]}
-            />
-            {a[en ? 2 : 1]}
-          </button>
-        ))}
-      </div>
-      {limit < found.length && (
-        <button className="primary loadmore" onClick={() => more(limit + 48)}>
-          {en ? "Load more" : "Показать ещё"}
-        </button>
-      )}
-    </>
-  );
-}
 export function Filmography({
   person,
   en,
@@ -119,6 +72,19 @@ export function Filmography({
   back,
   exclude,
 }: { person: Person; back: () => void; exclude?: string } & Props) {
+  const [known, setKnown] = useState<Person | null>(null);
+  useEffect(() => {
+    let active = true;
+    import("./directory")
+      .then(({ actors }) => {
+        if (active) setKnown(actors.find((a) => a[0] === person[0]) || null);
+      })
+      .catch(() => {});
+    return () => {
+      active = false;
+    };
+  }, [person]);
+  const profile = known?.[0] === person[0] ? known : person;
   const [list, set] = useState<Film[] | null>(null),
     [failed, fail] = useState(false),
     [retry, reload] = useState(0);
@@ -149,14 +115,15 @@ export function Filmography({
         {en ? "Back" : "Назад"}
       </button>
       <div className="by">
-        {person[3] && (
+        {profile[3] && (
           <img
             className="portrait"
-            src={"https://image.tmdb.org/t/p/w185" + person[3]}
+            src={portrait(profile[3])}
+            decoding="async"
             alt=""
           />
         )}
-        <h2>{person[en ? 2 : 1]}</h2>
+        <h2>{profile[en ? 2 : 1]}</h2>
       </div>
       <strong>{en ? "Selected filmography" : "Избранная фильмография"}</strong>
       {failed ? (
@@ -170,7 +137,7 @@ export function Filmography({
       ) : (
         list.map((f) => (
           <button key={f[0]} className="filmLink" onClick={() => open(f)}>
-            <img loading="lazy" src={art(f)} alt="" />
+            <img {...artwork(f)} alt="" />
             <span>
               {f[1]}
               <small>
@@ -192,7 +159,7 @@ export function useScores(revision: number) {
     const ctrl = new AbortController();
     const refresh = async () => {
       try {
-        const r = await fetch(apiURL.replace("wc-tmdb", "wc-community"), {
+        const r = await fetch(communityURL, {
           method: "POST",
           headers: { "Content-Type": "application/json" },
           body: '{"action":"scores"}',
@@ -315,9 +282,15 @@ export function CatalogPlayer({ film, en }: { film: Film; en: boolean }) {
     year: String(film[2] || 0),
     serial: String(data?.kind === "series" || (!data && serialHint)),
   });
-  const episodes = data?.seasons.find((item) => item.number === season)?.episodes || [];
+  const episodes =
+    data?.seasons.find((item) => item.number === season)?.episodes || [];
 
-  async function play(info: CatalogData, nextSeason: number, nextEpisode: number, nextTranslation: string) {
+  async function play(
+    info: CatalogData,
+    nextSeason: number,
+    nextEpisode: number,
+    nextTranslation: string,
+  ) {
     setBusy(true);
     setError("");
     setUnavailable(false);
@@ -334,12 +307,19 @@ export function CatalogPlayer({ film, en }: { film: Film; en: boolean }) {
         return;
       }
       if (response.status === 502) {
-        setError(en ? "The source did not return a video link" : "Источник не отдал ссылку на видео");
+        setError(
+          en
+            ? "The source did not return a video link"
+            : "Источник не отдал ссылку на видео",
+        );
         return;
       }
       if (!response.ok) throw Error();
-      const result: { streams: { quality: string; url: string }[] } = await response.json();
-      const videos = result.streams.filter((item) => /\.mp4(?:[?#]|$)/i.test(item.url));
+      const result: { streams: { quality: string; url: string }[] } =
+        await response.json();
+      const videos = result.streams.filter((item) =>
+        /\.mp4(?:[?#]|$)/i.test(item.url),
+      );
       if (!videos.length) {
         setUnavailable(true);
         return;
@@ -374,9 +354,14 @@ export function CatalogPlayer({ film, en }: { film: Film; en: boolean }) {
       setSeason(info.seasons[0]?.number || 0);
       setEpisode(info.seasons[0]?.episodes[0] || 0);
       setTranslation(info.translations[0]?.id || "");
-      if (info.kind === "movie") await play(info, 0, 0, info.translations[0]?.id || "");
+      if (info.kind === "movie")
+        await play(info, 0, 0, info.translations[0]?.id || "");
     } catch {
-      setError(en ? "Could not reach the video source" : "Не удалось связаться с источником видео");
+      setError(
+        en
+          ? "Could not reach the video source"
+          : "Не удалось связаться с источником видео",
+      );
     } finally {
       setBusy(false);
     }
@@ -394,39 +379,102 @@ export function CatalogPlayer({ film, en }: { film: Film; en: boolean }) {
             <div className="catalogControls">
               {data.kind === "series" && (
                 <>
-                  <label>{en ? "Season" : "Сезон"}
-                    <select value={season} onChange={(event) => {
-                      const next = Number(event.target.value);
-                      setSeason(next);
-                      setEpisode(data.seasons.find((item) => item.number === next)?.episodes[0] || 0);
-                      setStream("");
-                    }}>
-                      {data.seasons.map((item) => <option key={item.number} value={item.number}>{item.number}</option>)}
+                  <label>
+                    {en ? "Season" : "Сезон"}
+                    <select
+                      value={season}
+                      onChange={(event) => {
+                        const next = Number(event.target.value);
+                        setSeason(next);
+                        setEpisode(
+                          data.seasons.find((item) => item.number === next)
+                            ?.episodes[0] || 0,
+                        );
+                        setStream("");
+                      }}
+                    >
+                      {data.seasons.map((item) => (
+                        <option key={item.number} value={item.number}>
+                          {item.number}
+                        </option>
+                      ))}
                     </select>
                   </label>
-                  <label>{en ? "Episode" : "Серия"}
-                    <select value={episode} onChange={(event) => { setEpisode(Number(event.target.value)); setStream(""); }}>
-                      {episodes.map((number) => <option key={number} value={number}>{number}</option>)}
+                  <label>
+                    {en ? "Episode" : "Серия"}
+                    <select
+                      value={episode}
+                      onChange={(event) => {
+                        setEpisode(Number(event.target.value));
+                        setStream("");
+                      }}
+                    >
+                      {episodes.map((number) => (
+                        <option key={number} value={number}>
+                          {number}
+                        </option>
+                      ))}
                     </select>
                   </label>
                 </>
               )}
               {data.translations.length > 1 && (
-                <label>{en ? "Audio" : "Озвучка"}
-                  <select value={translation} onChange={(event) => { setTranslation(event.target.value); setStream(""); }}>
-                    {data.translations.map((item) => <option key={item.id} value={item.id}>{item.name}</option>)}
+                <label>
+                  {en ? "Audio" : "Озвучка"}
+                  <select
+                    value={translation}
+                    onChange={(event) => {
+                      setTranslation(event.target.value);
+                      setStream("");
+                    }}
+                  >
+                    {data.translations.map((item) => (
+                      <option key={item.id} value={item.id}>
+                        {item.name}
+                      </option>
+                    ))}
                   </select>
                 </label>
               )}
-              <button className="primary" disabled={busy || (data.kind === "series" && !episode)} onClick={() => play(data, season, episode, translation)}>
+              <button
+                className="primary"
+                disabled={busy || (data.kind === "series" && !episode)}
+                onClick={() => play(data, season, episode, translation)}
+              >
                 <Play size={17} /> {busy ? "…" : en ? "Play" : "Запустить"}
               </button>
             </div>
           )}
           {busy && <small>{en ? "Loading…" : "Загрузка…"}</small>}
-          {unavailable && <p role="status">{en ? "Playback in development" : "Просмотр в разработке"}</p>}
-          {stream && <video key={stream} controls autoPlay playsInline src={stream} onError={() => setError(en ? "The source blocked playback" : "Источник не дал воспроизвести видео")} />}
-          {error && <p role="alert">{error} <button onClick={activatePlayer}>{en ? "Retry" : "Повторить"}</button></p>}
+          {unavailable && (
+            <p role="status">
+              {en ? "Playback in development" : "Просмотр в разработке"}
+            </p>
+          )}
+          {stream && (
+            <video
+              key={stream}
+              controls
+              autoPlay
+              playsInline
+              src={stream}
+              onError={() =>
+                setError(
+                  en
+                    ? "The source blocked playback"
+                    : "Источник не дал воспроизвести видео",
+                )
+              }
+            />
+          )}
+          {error && (
+            <p role="alert">
+              {error}{" "}
+              <button onClick={activatePlayer}>
+                {en ? "Retry" : "Повторить"}
+              </button>
+            </p>
+          )}
         </>
       )}
     </div>
@@ -634,4 +682,3 @@ export function Player({
     </div>
   );
 }
-

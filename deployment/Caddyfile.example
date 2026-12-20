@@ -1,13 +1,12 @@
-# Replace YOUR_DOMAIN and the static directory with the values on your VPS.
 YOUR_DOMAIN {
-    root * /srv/wcinema
 
     handle_path /player-api/* {
-        reverse_proxy 127.0.0.1:8000
+        reverse_proxy 127.0.0.1:8000 {
+            flush_interval -1
+        }
     }
-
     handle {
-        try_files {path} /WCinema.html
-        file_server
+        encode zstd gzip
+        reverse_proxy 127.0.0.1:3000
     }
 }

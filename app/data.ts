@@ -320,3 +320,24 @@ export const art = (f: Film, wide = false) =>
       "/tt" +
       f[0] +
       "/img";
+export const portrait = (path: string) =>
+  "https://image.tmdb.org/t/p/w185" + path;
+export function artwork(f: Film, wide = false) {
+  const path = wide ? f[11] : f[10];
+  const sizes = wide ? [300, 780, 1280] : [185, 342, 500];
+  return {
+    src: art(f, wide),
+    decoding: "async" as const,
+    loading: wide ? ("eager" as const) : ("lazy" as const),
+    srcSet: path
+      ? sizes
+          .map((w) => "https://image.tmdb.org/t/p/w" + w + path + " " + w + "w")
+          .join(", ")
+      : undefined,
+    sizes: path
+      ? wide
+        ? "100vw"
+        : "(max-width: 600px) 40vw, 210px"
+      : undefined,
+  };
+}

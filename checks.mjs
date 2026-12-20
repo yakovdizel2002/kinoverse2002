@@ -6,9 +6,10 @@ import {createElement as h} from 'react';
 const result=await build({entryPoints:['app/library.tsx'],bundle:true,platform:'node',external:['react','react/jsx-runtime'],format:'cjs',write:false})
 const target={exports:{}}
 new Function('module','require',result.outputFiles[0].text)(target,createRequire(import.meta.url))
-const {CommunityScore,actors,collection,sources,aliases,Player,playbackFor,canWatch,CardPlayback}=target.exports
+const {CommunityScore,actorCount,collection,sources,aliases,Player,playbackFor,canWatch,CardPlayback}=target.exports
 const films=collection(false)
-assert.equal(new Set(actors.map(a=>a[0])).size,2000)
+const actors=createRequire(import.meta.url)("./app/artists.json")
+assert.equal(new Set(actors.map(a=>a[0])).size,actorCount)
 assert.equal(new Set(films.map(f=>f[0])).size,1000)
 assert.deepEqual(collection(true).map(f=>f[0]),films.map(f=>f[0]))
 assert.ok(films.every(f=>!aliases[f[0]]&&f[1]&&f[10]))
@@ -47,7 +48,9 @@ assert.match(officeCard,/Часть 1/)
 assert.match(officeCard,/Часть 2/)
 assert.match(officeCard,/https:\/\/rutube\.ru\/video\/fa06aec18ca79638784e8a3e6202c099\//)
 assert.doesNotMatch(officeCard,/<iframe/) // defer loading until user selects a part
-assert.equal(render(h(CardPlayback,{film:['m61293'],en:false,profile:'guest'})),'')
+const fallback=render(h(CardPlayback,{film:['m61293','Test'],en:false,profile:'guest'}))
+assert.match(fallback,/catalogPlayer.*Смотреть/)
+assert.doesNotMatch(fallback,/<iframe|<video/)
 const home=(await import('node:fs')).readFileSync('app/page.tsx','utf8')
 assert.doesNotMatch(home,/watchRow|screenings|Смотреть бесплатно|Watch for free|className="badge"/)
 console.log('Catalog, scores and player checks passed')

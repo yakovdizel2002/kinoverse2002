@@ -1,7 +1,8 @@
-import { lookup, asFilm } from "./tmdb";
+import { communityURL } from "./endpoints";
+import { lookup, asFilm } from "./catalog";
 import { roles, knownFor } from "./cast";
 import { useEffect, useState } from "react";
-import { Film, art } from "./data";
+import { Film, artwork } from "./data";
 import { credits, people } from "./cast";
 type Person = { name: string; username?: string; photo?: string };
 type Account = Person & { id: number };
@@ -29,20 +30,17 @@ async function api(
   action: string,
   params: object = {},
 ): Promise<{ me: Account; posts: Post[] }> {
-  const res = await fetch(
-    "https://syxsczmizpmmafcbxhzu.supabase.co/functions/v1/wc-community",
-    {
-      method: "POST",
-      redirect: "error",
-      signal: AbortSignal.timeout(12000),
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({
-        ...params,
-        action,
-        initData: window.Telegram?.WebApp.initData,
-      }),
-    },
-  );
+  const res = await fetch(communityURL, {
+    method: "POST",
+    redirect: "error",
+    signal: AbortSignal.timeout(12000),
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({
+      ...params,
+      action,
+      initData: window.Telegram?.WebApp.initData,
+    }),
+  });
   if (!res.ok) throw Error();
   return res.json();
 }
@@ -151,7 +149,7 @@ export function Cast({ film, films, t, en, open }: Props & { film: Film }) {
 function FilmLink({ f, open }: { f: Film; open: Props["open"] }) {
   return (
     <button className="filmLink" onClick={() => open(f)}>
-      <img src={art(f)} alt="" />
+      <img {...artwork(f)} alt="" />
       <span>
         {f[1]}
         <small>

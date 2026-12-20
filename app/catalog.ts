@@ -1,7 +1,6 @@
 import { useEffect, useState } from "react";
 import { Film } from "./data";
-export const apiURL =
-  "https://syxsczmizpmmafcbxhzu.supabase.co/functions/v1/wc-tmdb";
+import { apiURL } from "./endpoints";
 type Item = {
   id: string;
   title: string;
@@ -38,6 +37,14 @@ const genres: Record<number, string[]> = {
   10765: ["Фантастика", "Sci-Fi"],
   10752: ["Военный", "War"],
 };
+const regions: Intl.DisplayNames[] = [];
+function countryName(code: string, en: boolean) {
+  const formatter = (regions[+en] ??= new Intl.DisplayNames(
+    [en ? "en" : "ru"],
+    { type: "region" },
+  ));
+  return formatter.of(code) || "";
+}
 export function asFilm(x: Item, en: boolean): Film {
   const tv = x.id.startsWith("t"),
     animation = x.genres?.includes(16);
@@ -54,11 +61,7 @@ export function asFilm(x: Item, en: boolean): Film {
     genres[x.genres?.[0]]?.[+en] ||
     (tv ? (en ? "TV show" : "Сериал") : en ? "Movie" : "Фильм");
   const country =
-    x.country && /^[A-Z]{2}$/.test(x.country)
-      ? new Intl.DisplayNames([en ? "en" : "ru"], { type: "region" }).of(
-          x.country,
-        ) || ""
-      : "";
+    x.country && /^[A-Z]{2}$/.test(x.country) ? countryName(x.country, en) : "";
   return [
     x.id,
     x.title || x.original,
@@ -95,10 +98,10 @@ export function useCatalog(en: boolean, search: string) {
   }>({ key: "", items: [], page: 1, more: false });
   const [pending, wait] = useState(false),
     [error, fail] = useState(false);
-  const [request, change] = useState({ key: "", page: 1 });
+  const [request, change] = useState({ key, page: 1 });
   const page = request.key === key ? request.page : 1;
   useEffect(() => {
-    change({ key, page: 1 });
+    change((prev) => (prev.key === key ? prev : { key, page: 1 }));
   }, [key]);
   useEffect(() => {
     const abort = new AbortController();

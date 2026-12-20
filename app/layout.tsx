@@ -16,6 +16,10 @@ export const viewport = {
 export default function Layout({ children }: { children: React.ReactNode }) {
   return (
     <html lang="ru">
+      <head>
+        <link rel="preconnect" href="https://images.metahub.space" />
+        <link rel="preconnect" href="https://image.tmdb.org" />
+      </head>
       <body>{children}</body>
     </html>
   );

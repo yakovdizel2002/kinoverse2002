@@ -1,8 +1,8 @@
 "use client";
-import { lookup, useCatalog } from "./tmdb";
+import { lookup, useCatalog } from "./catalog";
 import { englishFilms } from "./english";
 
-import { useEffect, useRef, useState } from "react";
+import { lazy, Suspense, useMemo, useEffect, useRef, useState } from "react";
 import {
   House,
   Search,
@@ -20,7 +20,13 @@ import {
   Flame,
   Clapperboard,
 } from "lucide-react";
-import { films as originals, Film, types as ruTypes, art } from "./data";
+import {
+  films as originals,
+  Film,
+  types as ruTypes,
+  artwork,
+  portrait,
+} from "./data";
 import { extra } from "./cast";
 import { useAccount, Cast, Feed, Author, Publish } from "./community";
 const catalog = [...originals, ...extra[0]],
@@ -41,8 +47,7 @@ type Note = {
 const fields = ["want", "like", "seen"] as const;
 import {
   aliases,
-  actors,
-  Directory,
+  actorCount,
   Filmography,
   Person,
   collection,
@@ -53,26 +58,35 @@ import {
   useScores,
 } from "./library";
 import titles from "./ruTitles.json";
-import { asFilm } from "./tmdb";
+import { asFilm } from "./catalog";
 import { playbackFor } from "./library";
-const ruLibrary = collection(false),
-  enLibrary = collection(true);
+const Directory = lazy(() => import("./directory"));
 const ruFilms = [
-    ...catalog,
-    ...ruLibrary,
-    ...titles.map((x) => asFilm(x.ru, false)),
-  ],
-  enFilms = [
+  ...catalog,
+  ...collection(false),
+  ...titles.map((x) => asFilm(x.ru, false)),
+];
+let english: Film[] | undefined;
+function englishCatalog() {
+  return (english ??= [
     ...translated,
-    ...enLibrary,
+    ...collection(true),
     ...titles.map((x) => asFilm(x.en, true)),
-  ];
-const index = new Map(
-  ruFilms.map((f, i) => [
-    f[0],
-    normalize([f[1], f[8], enFilms[i][1]].join(" ")),
-  ]),
-);
+  ]);
+}
+let searchIndex: Map<string, string> | undefined;
+function getSearchIndex() {
+  if (!searchIndex) {
+    const enFilms = englishCatalog();
+    searchIndex = new Map(
+      ruFilms.map((f, i) => [
+        f[0],
+        normalize([f[1], f[8], enFilms[i][1]].join(" ")),
+      ]),
+    );
+  }
+  return searchIndex;
+}
 const codes = new Map(Object.entries(aliases).map(([m, id]) => [id, m]));
 function Score({ film }: { film: Film }) {
   return (
@@ -96,6 +110,7 @@ export default function App() {
     [year, setYear] = useState(""),
     [sort, order] = useState(""),
     [list, show] = useState(0);
+  const about = useRef<HTMLDialogElement>(null);
   const dialog = useRef<HTMLDialogElement>(null);
   const [en, language] = useState(false);
   const t = (ru: string, english: string) => (en ? english : ru);
@@ -105,24 +120,28 @@ export default function App() {
   const [mode, section] = useState(0);
   const [playable, setPlayable] = useState(false);
   const [limit, more] = useState(36);
-  const base = en ? enFilms : ruFilms;
+  const base = en ? englishCatalog() : ruFilms;
 
-  const byId = new Map(base.map((f) => [f[0], f]));
-  const saved = Object.values(notes).flatMap((n) => (n.film ? [n.film] : []));
+  const byId = useMemo(() => new Map(base.map((f) => [f[0], f])), [base]);
+
   const canonical = (f: Film) => byId.get(aliases[f[0]] || f[0]) || f;
-  const trends = [
-    ...new Map(remote.items.map(canonical).map((f) => [f[0], f])).values(),
-  ];
-  const films = [
-    ...new Map(
-      [...base, ...saved, ...trends].map((f) => [f[0], canonical(f)]),
-    ).values(),
-  ];
-  const visible =
-    tab === 3
-      ? films
-      : [...new Map([...trends, ...base].map((f) => [f[0], f])).values()];
-  const remoteIds = new Set(trends.map((f) => f[0]));
+  const { trends, films, visible, remoteIds } = useMemo(() => {
+    const saved = Object.values(notes).flatMap((n) => (n.film ? [n.film] : []));
+    const trends = [
+      ...new Map(remote.items.map(canonical).map((f) => [f[0], f])).values(),
+    ];
+    const films = [
+      ...new Map(
+        [...base, ...saved, ...trends].map((f) => [f[0], canonical(f)]),
+      ).values(),
+    ];
+    const visible =
+      tab === 3
+        ? films
+        : [...new Map([...trends, ...base].map((f) => [f[0], f])).values()];
+    const remoteIds = new Set(trends.map((f) => f[0]));
+    return { trends, films, visible, remoteIds };
+  }, [base, notes, remote.items, tab, byId]);
   function open(f: Film | null) {
     pickPerson(null);
     selectFilm(f ? canonical(f) : null);
@@ -137,7 +156,9 @@ export default function App() {
   const types = en
     ? ["All", "Movies", "TV shows", "Anime", "Animation", "K-dramas"]
     : ruTypes;
-  const movie = films.find((f) => f[0] === selected?.[0]) || selected;
+  const movie = selected
+    ? films.find((f) => f[0] === selected[0]) || selected
+    : null;
   const [details, setDetails] = useState<{
     key: string;
     overview: string;
@@ -250,7 +271,7 @@ export default function App() {
       <article key={f[0]}>
         <button className="card" onClick={() => open(f)}>
           <div className="poster">
-            <img loading="lazy" src={art(f)} alt="" />
+            <img {...artwork(f)} alt="" />
             <Score film={f} />
           </div>
           <strong>{f[1]}</strong>
@@ -293,26 +314,35 @@ export default function App() {
       </section>
     );
   }
-  const results = visible
-    .filter(
-      (f) =>
-        (tab === 3 || !playable || playbackFor(f[0])) &&
-        (tab !== 3 || note(f)[fields[list]]) &&
-        (!kind || f[3] === kind) &&
-        (!genre || genre === f[4]) &&
-        (!country || country === f[9]) &&
-        (!year || year === String(f[2])) &&
-        (!q.trim() ||
-          remoteIds.has(f[0]) ||
-          index.get(f[0])?.includes(normalize(q))),
-    )
-    .sort((a, b) =>
-      sort === t("По рейтингу", "Top rated")
-        ? b[5] - a[5]
-        : sort === t("Сначала новые", "Newest first")
-          ? b[2] - a[2]
-          : 0,
-    );
+  const searchTerm = normalize(q);
+  useEffect(() => {
+    if (tab !== 1 && tab !== 2) return;
+    const timer = setTimeout(getSearchIndex, 100);
+    return () => clearTimeout(timer);
+  }, [tab]);
+  const results =
+    tab === 0 || tab === 4 || (tab === 2 && mode === 1)
+      ? []
+      : visible
+          .filter(
+            (f) =>
+              (tab === 3 || !playable || playbackFor(f[0])) &&
+              (tab !== 3 || note(f)[fields[list]]) &&
+              (!kind || f[3] === kind) &&
+              (!genre || genre === f[4]) &&
+              (!country || country === f[9]) &&
+              (!year || year === String(f[2])) &&
+              (!q.trim() ||
+                remoteIds.has(f[0]) ||
+                getSearchIndex().get(f[0])?.includes(searchTerm)),
+          )
+          .sort((a, b) =>
+            sort === t("По рейтингу", "Top rated")
+              ? b[5] - a[5]
+              : sort === t("Сначала новые", "Newest first")
+                ? b[2] - a[2]
+                : 0,
+          );
   function filter(
     label: string,
     options: string[],
@@ -332,9 +362,12 @@ export default function App() {
       </select>
     );
   }
-  const marked = films
-    .filter((f) => note(f).rating || note(f).review)
-    .sort((a, b) => (note(b).time || 0) - (note(a).time || 0));
+  const marked =
+    tab !== 4
+      ? []
+      : films
+          .filter((f) => note(f).rating || note(f).review)
+          .sort((a, b) => (note(b).time || 0) - (note(a).time || 0));
   return (
     <>
       <header>
@@ -397,7 +430,13 @@ export default function App() {
         {tab === 0 ? (
           <>
             <div className="hero">
-              <img key={slide} className="scene" src={art(hero, true)} alt="" />
+              <img
+                key={slide}
+                className="scene"
+                fetchPriority="high"
+                {...artwork(hero, true)}
+                alt=""
+              />
               <div className="intro">
                 <div className="label">
                   <Flame size={17} fill="currentColor" />{" "}
@@ -524,7 +563,7 @@ export default function App() {
                               : ""}
                           </small>
                           <button className="filmLink" onClick={() => open(f)}>
-                            <img src={art(f)} alt="" />
+                            <img {...artwork(f)} alt="" />
                             {f[1]}{" "}
                             {note(f).rating
                               ? "★ " + note(f).rating + "/10"
@@ -543,7 +582,7 @@ export default function App() {
                   <div className="chips">
                     {[
                       t("Каталог", "Catalog") + " · " + base.length,
-                      t("Актёры", "Actors") + " · " + actors.length,
+                      t("Актёры", "Actors") + " · " + actorCount,
                     ].map((l, i) => (
                       <button
                         className={mode === i ? "on" : ""}
@@ -559,7 +598,11 @@ export default function App() {
                   </div>
                 )}
                 {tab === 2 && mode === 1 ? (
-                  <Directory en={en} pick={pickPerson} />
+                  <Suspense
+                    fallback={<p role="status">{t("Загрузка…", "Loading…")}</p>}
+                  >
+                    <Directory en={en} pick={pickPerson} />
+                  </Suspense>
                 ) : (
                   <>
                     {tab === 3 ? (
@@ -702,20 +745,32 @@ export default function App() {
         <footer>
           <span>
             WCinema ·{" "}
-            <a href="https://www.themoviedb.org/">
-              <img
-                width="40"
-                alt="TMDB"
-                src="https://www.themoviedb.org/assets/v4/logos/v2/blue_square_2-d537fb228cf3ded904ef09b136fe3fec72548ebc1fea3fbbd1ad9e36364db38b.svg"
-              />
-            </a>
+            <button
+              className="aboutLink"
+              onClick={() => about.current?.showModal()}
+            >
+              {t("О проекте", "About")}
+            </button>
           </span>
           <a href="https://t.me/WCinemaBot">@WCinemaBot</a>
         </footer>
-        <small className="attribution">
-          This product uses the TMDB API but is not endorsed or certified by
-          TMDB.
-        </small>
+        <dialog className="aboutBox" ref={about} aria-labelledby="aboutTitle">
+          <h2 id="aboutTitle">{t("О проекте", "About")} WCinema</h2>
+          <a href="https://www.themoviedb.org/">
+            <img
+              width="40"
+              alt="TMDB"
+              src="https://www.themoviedb.org/assets/v4/logos/v2/blue_square_2-d537fb228cf3ded904ef09b136fe3fec72548ebc1fea3fbbd1ad9e36364db38b.svg"
+            />
+          </a>
+          <p className="attribution">
+            This product uses the TMDB API but is not endorsed or certified by
+            TMDB.
+          </p>
+          <form method="dialog">
+            <button>{t("Закрыть", "Close")}</button>
+          </form>
+        </dialog>
       </main>
       <dialog
         ref={dialog}
@@ -735,7 +790,7 @@ export default function App() {
         ) : (
           movie && (
             <div key={movie[0]}>
-              <img className="wide" src={art(movie, true)} alt="" />
+              <img className="wide" {...artwork(movie, true)} alt="" />
               <button
                 className="close"
                 aria-label={t("Закрыть", "Close")}
@@ -795,20 +850,14 @@ export default function App() {
                           className="performer"
                           key={i}
                           onClick={() =>
-                            pickPerson(
-                              actors.find((a) => a[0] === c.id) || [
-                                c.id,
-                                c.name,
-                                c.name,
-                                c.photo,
-                              ],
-                            )
+                            pickPerson([c.id, c.name, c.name, c.photo])
                           }
                         >
                           {c.photo && (
                             <img
                               className="portrait"
-                              src={"https://image.tmdb.org/t/p/w185" + c.photo}
+                              src={portrait(c.photo)}
+                              decoding="async"
                               alt=""
                             />
                           )}
