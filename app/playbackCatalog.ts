@@ -104,3 +104,30 @@ export function getPlaybackCatalog(key: string, signal: AbortSignal) {
     if (!signal.aborted) release();
   });
 }
+
+export const sources: Record<string, [string, string, string]> = {
+  m10378: [
+    "BigBuckBunny_328/BigBuckBunny_512kb.mp4",
+    "Big Buck Bunny",
+    "Blender Foundation, 2008",
+  ],
+  m45745: [
+    "Sintel/sintel-2048-stereo_512kb.mp4",
+    "Sintel",
+    "Blender Foundation, 2010",
+  ],
+  m9761: [
+    "ElephantsDream/ed_1024.mp4",
+    "Elephants Dream",
+    "Blender Foundation / Netherlands Media Art Institute, 2006",
+  ],
+};
+
+export function directMirrors(id: string) {
+  const item = Object.hasOwn(sources, id) ? sources[id] : undefined;
+  if (!item) return [];
+  return [
+    {source: "VPS", url: playerApi + "/api/open-films/" + id + ".mp4", latencyMs: 0},
+    {source: "Internet Archive", url: "https://archive.org/download/" + item[0], latencyMs: 0},
+  ];
+}

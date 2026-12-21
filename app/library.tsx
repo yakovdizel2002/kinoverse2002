@@ -1,5 +1,5 @@
 import { recordWatch, readWatch, clock, part, type Watch } from "./history";
-import { isSeries, episodeVoices, playbackRequest, getPlaybackCatalog, playerApi, type CatalogData } from "./playbackCatalog";
+import { sources, directMirrors, isSeries, episodeVoices, playbackRequest, getPlaybackCatalog, playerApi, type CatalogData } from "./playbackCatalog";
 import CinemaPlayer from "./CinemaPlayer";
 import { reportStart } from "./viewingFeed";
 import { useEffect, useMemo, useState, useRef } from "react";
@@ -245,27 +245,10 @@ export function CommunityScore({
     </div>
   );
 }
-const archive = "https://archive.org/download/";
+export { sources } from "./playbackCatalog";
 const officialShows: Record<string, [string, string]> = {
   t2190: ["Paramount+", "https://www.paramountplus.com/shows/south-park/"],
   t1434: ["FOX", "https://www.fox.com/detail/series/SER000854XOPZ/family-guy"],
-};
-export const sources: Record<string, [string, string, string]> = {
-  m10378: [
-    "BigBuckBunny_328/BigBuckBunny_512kb.mp4",
-    "Big Buck Bunny",
-    "Blender Foundation, 2008",
-  ],
-  m45745: [
-    "Sintel/sintel-2048-stereo_512kb.mp4",
-    "Sintel",
-    "Blender Foundation, 2010",
-  ],
-  m9761: [
-    "ElephantsDream/ed_1024.mp4",
-    "Elephants Dream",
-    "Blender Foundation / Netherlands Media Art Institute, 2006",
-  ],
 };
 const rutubeSources: Record<string, readonly string[]> = playback;
 
@@ -316,12 +299,18 @@ export function CatalogPlayer({
     return map;
   }, [watchRows]);
   const [data, setData] = useState<CatalogData | null>(null);
+  const direct = useMemo(() => directMirrors(film[0]), [film[0]]);
+  const [sourceIndex, setSourceIndex] = useState(0);
+  const positionRef = useRef(0);
+  const videoRef = useRef<HTMLVideoElement | null>(null);
+  const reported = useRef("");
   const [active, setActive] = useState(false);
   const [season, setSeason] = useState(0);
   const [episode, setEpisode] = useState(0);
   const [translation, setTranslation] = useState("");
   const [stream, setStream] = useState("");
   const [error, setError] = useState("");
+  const credit = sources[film[0]];
   const official = officialShows[film[0]];
   const [unavailable, setUnavailable] = useState(false);
   const [busy, setBusy] = useState(false);
@@ -344,6 +333,12 @@ export function CatalogPlayer({
     const state = backup.current;
     const controller = activeRequest.current;
     if (switching.current || !controller || controller.signal.aborted) return;
+    if (sourceIndex < direct.length) {
+      if (video.getAttribute('src') !== direct[sourceIndex].url) return;
+      positionRef.current = video.currentTime || positionRef.current;
+      void activatePlayer(sourceIndex + 1);
+      return;
+    }
     if (state) {
       switching.current = true;
       state.position = video.currentTime || state.position;
@@ -419,6 +414,7 @@ export function CatalogPlayer({
       void activatePlayer();
       return;
     }
+    if (direct.length) return;
     const controller = new AbortController();
     // Speculative failure is retried on click, never shown on an unopened player.
     void getPlaybackCatalog(lookup, controller.signal).catch(() => {});
@@ -505,7 +501,15 @@ export function CatalogPlayer({
     }
   }
 
-  async function activatePlayer() {
+  async function activatePlayer(index = 0) {
+    setSourceIndex(index);
+    switching.current = false;
+    backup.current = null;
+    setData(null);
+    setTranslation("");
+    setStream("");
+    setSeason(0);
+    setEpisode(0);
     setActive(true);
     activeRequest.current?.abort();
     const controller = new AbortController();
@@ -515,6 +519,10 @@ export function CatalogPlayer({
     setError("");
     setUnavailable(false);
     try {
+      if (direct[index]) {
+        setStream(direct[index].url);
+        return;
+      }
       const info = await getPlaybackCatalog(lookup, signal);
       if (controller.signal.aborted) return;
       if (!info) {
@@ -566,7 +574,7 @@ export function CatalogPlayer({
   return (
     <div className="player catalogPlayer">
       {!active ? (
-        <button className="primary" onClick={activatePlayer}>
+        <button className="primary" onClick={() => void activatePlayer()}>
           <Play size={17} />{" "}
           {previous && !previous.done
             ? (en ? "Resume" : "Продолжить") +
@@ -579,6 +587,20 @@ export function CatalogPlayer({
         </button>
       ) : (
         <>
+          {direct.length > 0 && (
+            <div className="catalogControls">
+              <label>
+                {en ? "Source" : "Источник"}{" "}
+                <select className="epSelectPill" value={sourceIndex} onChange={event => {
+                  positionRef.current = videoRef.current?.currentTime || positionRef.current;
+                  void activatePlayer(Number(event.target.value));
+                }}>
+                  {direct.map((item, index) => <option key={item.source} value={index}>{item.source}</option>)}
+                  <option value={direct.length}>{en ? "Catalog" : "Каталог"}</option>
+                </select>
+              </label>
+            </div>
+          )}
           {data && (
             <div className="catalogControls">
               {data.kind === "series" && (
@@ -643,19 +665,24 @@ export function CatalogPlayer({
           {unavailable && (
             <p role="status">
               <span>{en ? "Video is not available yet" : "Видео пока нет"}</span>{" "}
-              <button onClick={activatePlayer}>{en ? "Retry" : "Повторить"}</button>
+              <button onClick={() => void activatePlayer()}>{en ? "Retry" : "Повторить"}</button>
             </p>
           )}
           {voiceNotice && <small role="status">{voiceNotice}</small>}
           {stream && (
             <>
               <CinemaPlayer
-                onPlaying={() => reportStart(film[0])}
+                poster={direct.length ? art(film, true) : undefined}
+                onPlaying={() => {
+                  const partId = season + ":" + episode;
+                  if (reported.current !== partId) reportStart(film[0]);
+                  reported.current = partId;
+                }}
                 en={en}
                 caption={
                   film[1] + (episode ? " · S" + season + " E" + episode : "")
                 }
-                resumeKey={JSON.stringify([
+                resumeKey={direct.length ? profile + "-play-" + film[0] : JSON.stringify([
                   "wc-position",
                   profile,
                   film[0],
@@ -694,14 +721,16 @@ export function CatalogPlayer({
                     : undefined
                 }
                 onLoadedMetadata={({ currentTarget }) => {
+                  videoRef.current = currentTarget;
                   const history = watchMap.get(`${season}:${episode}`);
-                  const position = backup.current?.position ||
+                  const position = positionRef.current || backup.current?.position ||
                     (!currentTarget.currentTime && !history?.done ? history?.position : 0);
+                  positionRef.current = 0;
                   if (position && position < currentTarget.duration - 1) {
                     currentTarget.currentTime = position;
                   }
                 }}
-                onStuck={backup.current ? recover : undefined}
+                onStuck={recover}
                 onError={e => void recover(e.currentTarget)}
               />
             </>
@@ -758,6 +787,27 @@ export function CatalogPlayer({
           )}
         </>
       )}
+      {credit && (
+      <small>
+        <a
+          target="_blank"
+          rel="noreferrer"
+          href={film[0] === "m9761" ? "https://orange.blender.org/" :
+            film[0] === "m10378" ? "https://peach.blender.org/about/" : "https://durian.blender.org/sharing/"}
+        >
+          {credit[1]}
+        </a>{" "}
+        © {credit[2]} ·{" "}
+        <a
+          target="_blank"
+          rel="noreferrer"
+          href={film[0] === "m9761" ? "https://orange.blender.org/page/2/" : "https://creativecommons.org/licenses/by/3.0/"}
+        >
+          {film[0] === "m9761" ? "CC BY" : "CC BY 3.0"}
+        </a>
+        {sourceIndex !== 0 ? null : en ? " · MP4, audio converted to stereo AAC" : " · MP4, звук преобразован в стерео AAC"}
+      </small>
+      )}
     </div>
   );
 }
@@ -778,9 +828,7 @@ export function CardPlayback({
   requested?: Watch;
 }) {
   const chapters = playbackFor(film[0]);
-  return sources[film[0]] ? (
-    <Player film={film} en={en} profile={profile} requested={requested} />
-  ) : (
+  return (
     <>
       <CatalogPlayer
         film={film}
@@ -816,115 +864,4 @@ export function CardPlayback({
   );
 }
 
-export function Player({
-  film,
-  en,
-  profile,
-  requested,
-}: {
-  film: Film;
-  en: boolean;
-  profile: string;
-  requested?: Watch;
-}) {
-  const [src, title, by] = sources[film[0]];
-  const [useArchive, setUseArchive] = useState(false);
-  const id = profile + "-play-" + film[0];
-  const [playing, start] = useState(!!requested),
-    [error, fail] = useState(false);
-  const [time, set] = useState(() => {
-    try {
-      return Number(localStorage.getItem(id)) || 0;
-    } catch {
-      return 0;
-    }
-  });
-  return (
-    <div className="player">
-      {playing ? (
-        <CinemaPlayer
-          onPlaying={() => reportStart(film[0])}
-          en={en}
-          caption={title}
-          playsInline
-          autoPlay
-          preload="auto"
-          poster={art(film, true)}
-          src={useArchive ? archive + src : playerApi + "/api/open-films/" + film[0] + ".mp4"}
-          resumeKey={id}
-          onPosition={(position, duration, done) => {
-            recordWatch(profile, {
-              film,
-              season: 0,
-              episode: 0,
-              voice: "",
-              position,
-              duration,
-              done,
-              updated: Date.now(),
-            });
-            set(done ? 0 : position);
-          }}
-          onEnded={() => {
-            set(0);
-            start(false);
-          }}
-          onError={() => {
-            if (!useArchive) {
-              setUseArchive(true);
-              return;
-            }
-            fail(true);
-            start(false);
-          }}
-        />
-      ) : (
-        <button
-          className="primary"
-          onClick={() => {
-            fail(false);
-            setUseArchive(false);
-            start(true);
-          }}
-        >
-          <Play size={17} fill="white" />
-          {time
-            ? (en ? "Resume" : "Продолжить") +
-              " · " +
-              Math.floor(time / 60) +
-              ":" +
-              String(Math.floor(time % 60)).padStart(2, "0")
-            : en
-              ? "Watch"
-              : "Смотреть"}
-        </button>
-      )}
-      {error && (
-        <p role="alert">
-          {en
-            ? "Video unavailable. Try the source below."
-            : "Видео пока нет. Попробуй открыть источник ниже."}
-        </p>
-      )}
-      <small>
-        <a
-          target="_blank"
-          rel="noreferrer"
-          href={film[0] === "m9761" ? "https://orange.blender.org/" :
-            film[0] === "m10378" ? "https://peach.blender.org/about/" : "https://durian.blender.org/sharing/"}
-        >
-          {title}
-        </a>{" "}
-        © {by} ·{" "}
-        <a
-          target="_blank"
-          rel="noreferrer"
-          href={film[0] === "m9761" ? "https://orange.blender.org/page/2/" : "https://creativecommons.org/licenses/by/3.0/"}
-        >
-          {film[0] === "m9761" ? "CC BY" : "CC BY 3.0"}
-        </a>
-        {useArchive ? null : en ? " · MP4, audio converted to stereo AAC" : " · MP4, звук преобразован в стерео AAC"}
-      </small>
-    </div>
-  );
-}
+export const Player = CatalogPlayer;

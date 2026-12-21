@@ -30,7 +30,8 @@ import {
   getPartyRoom,
 } from "./watchParty";
 
-import { isSeries, episodeVoices, playbackRequest, getPlaybackCatalog, playerApi, type CatalogData } from "./playbackCatalog";
+import { directMirrors, isSeries, episodeVoices, playbackRequest, getPlaybackCatalog, playerApi, type CatalogData } from "./playbackCatalog";
+import { reportStart } from "./viewingFeed";
 
 function formatTime(sec: number): string {
   if (!Number.isFinite(sec) || sec < 0) return "0:00";
@@ -325,6 +326,8 @@ export function WatchPartyRoom({
   const [retry, setRetry] = useState(0);
   const resumeMirror = useRef<{time:number; play:boolean; rate:number; state:PartyState|null} | null>(null);
   const changing = useRef(false);
+  const catalogFallback = useRef("");
+  const reported = useRef("");
   const refresh = useRef<(() => Promise<typeof mirrors>) | null>(null);
   const missing = t("Видео пока нет", "Video is not available yet");
   const offline = t("Не удалось загрузить видео", "Could not load video");
@@ -361,6 +364,12 @@ export function WatchPartyRoom({
     }
     const next = list[mirrorIdx + 1];
     if (!next) {
+      if (list[mirrorIdx]?.source === "Internet Archive") {
+        resumeMirror.current = saved;
+        catalogFallback.current = filmKey;
+        setRetry(n => n + 1);
+        return;
+      }
       setStreamUrl("");
       setStreamError(offline);
       return;
@@ -398,7 +407,9 @@ export function WatchPartyRoom({
     let cancelled = false;
     const controller = new AbortController();
     const options = {signal: AbortSignal.any([controller.signal, AbortSignal.timeout(30000)])};
-    resumeMirror.current = null;
+    const useCatalog = catalogFallback.current === filmKey;
+    catalogFallback.current = "";
+    if (!useCatalog) resumeMirror.current = null;
     setStreamUrl("");
     setCatalog(null);
     setMirrors([]);
@@ -411,6 +422,13 @@ export function WatchPartyRoom({
 
     const load = async () => {
       try {
+        const direct = directMirrors(film.id);
+        if (direct.length && !useCatalog) {
+          setMirrors(direct);
+          setMirrorIdx(0);
+          setStreamUrl(direct[0].url);
+          return;
+        }
         const params = new URLSearchParams({
           title: film.title,
           original: film.original || "",
@@ -822,6 +840,11 @@ export function WatchPartyRoom({
               if (!buffering.current) buffering.current = performance.now();
             }}
             onPlaying={() => {
+              const partId = film && JSON.stringify([film.id, film.season, film.episode]);
+              if (film && partId && reported.current !== partId) {
+                reported.current = partId;
+                reportStart(film.id);
+              }
               if (startup.current) {
                 performance.clearMeasures("party-start");
                 performance.measure("party-start", {start: startup.current});
