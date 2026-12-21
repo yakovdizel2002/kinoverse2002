@@ -535,8 +535,8 @@ export function CatalogPlayer({
       if (controller.signal.aborted) return;
       setError(
         en
-          ? "Could not reach the video source"
-          : "Не удалось связаться с источником видео",
+          ? "The video source is temporarily unavailable. Try again later."
+          : "Источник видео временно недоступен. Попробуйте позже.",
       );
     } finally {
       if (!controller.signal.aborted) setBusy(false);

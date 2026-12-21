@@ -23,6 +23,13 @@ try {
     assert.equal(r.status,status===404?404:200);
     assert.equal(calls,count);
   }
+  let busyCalls = 0;
+  globalThis.fetch = async () => {
+    busyCalls++;
+    return new Response(null, {status:503, headers:{"Retry-After":"30"}});
+  };
+  assert.equal((await playbackRequest("busy",new AbortController().signal)).status,503);
+  assert.equal(busyCalls,1);
   const controller=new AbortController();
   let calls=0;
   globalThis.fetch=async()=>{calls++;controller.abort();throw new Error("cancel");};

@@ -41,7 +41,7 @@ export async function playbackRequest(url: string, signal: AbortSignal) {
         signal: AbortSignal.any([signal, AbortSignal.timeout(9000)]),
         cache: "no-store",
       });
-      if (attempt || ![502, 503, 504].includes(response.status)) return response;
+      if (attempt || response.headers.has("Retry-After") || ![502, 503, 504].includes(response.status)) return response;
       await response.body?.cancel();
     } catch (error) {
       if (signal.aborted || attempt) throw error;

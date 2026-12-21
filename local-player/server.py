@@ -372,12 +372,29 @@ def movie_restricted(rezka):
     return player is not None and rezka.soup.select_one("#player #cdnplayer") is None
 
 
+_verification_until = 0.0
+
+
+def check_source_verification(rezka=None):
+    global _verification_until
+    now = time.monotonic()
+    if rezka is not None:
+        page_title = rezka.soup.title
+        if not page_title or "проверяем, что вы не бот" not in page_title.get_text(strip=True).casefold():
+            return
+        _verification_until = now + 30
+    if now < _verification_until:
+        raise HTTPException(503, "Источник видео временно требует проверку",
+                            headers={"Retry-After": str(int(_verification_until - now + .99))})
+
+
 def find_title(title, original, year, serial):
     key = (normalized(title), normalized(original), year, serial)
     with _title_lock:
         cached = _title_cache.get(key)
     if cached and time.monotonic() - cached[1] < _TITLE_CACHE_TTL:
         return cached[0]
+    check_source_verification()
     origin = os.getenv("REZKA_ORIGIN", "https://rezka.ag/")
     targets = {normalized_title_match(title), normalized_title_match(original)} - {""}
     visited = set()
@@ -398,6 +415,7 @@ def find_title(title, original, year, serial):
             visited.add(item["url"])
             try:
                 rezka = HdRezkaApi(item["url"])
+                check_source_verification(rezka)
                 if not rezka.ok or rezka.type != (TVSeries if serial else Movie):
                     continue
                 if year:
