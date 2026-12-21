@@ -29,6 +29,21 @@ type Row = [
   string,
   string,
 ];
+const openFilmDescriptions: Record<string, [string, string]> = {
+  m10378: [
+    "Добродушный кролик Бак решает проучить троицу лесных хулиганов. В ход идут ветки, верёвки и изобретательные ловушки.",
+    "Gentle giant Buck takes on three woodland bullies with a collection of ingenious traps.",
+  ],
+  m45745: [
+    "Синтел спасает раненого дракончика и даёт ему имя Скайлс. Когда его уносит взрослый дракон, девушка отправляется на поиски друга.",
+    "Sintel rescues a wounded baby dragon and names him Scales. When a larger dragon takes him away, she sets out to find her friend.",
+  ],
+  m9761: [
+    "Двое путешественников бродят внутри гигантской машины. Один уверен, что знает её секреты, а другой сомневается в каждом его слове.",
+    "Two travelers explore a vast machine. One claims to know its secrets, while the other questions everything he hears.",
+  ],
+};
+
 export function collection(en: boolean) {
   return ([...movies, ...shows] as Row[]).map(
     ([
@@ -56,7 +71,7 @@ export function collection(en: boolean) {
           wide,
           language,
           country,
-          overview: "",
+          overview: openFilmDescriptions[id]?.[+en] || "",
         },
         en,
       ),
