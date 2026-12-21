@@ -51,7 +51,7 @@ try {
   assert.deepEqual(calls,["title","stream"]);
   await page.evaluate(()=>window.mount("m45745"));
   await watch();
-  await expectSource("/open-films/m45745.mp4");
+  await expectSource("/torrent-test/sintel.mp4");
   assert.equal(await video.count(),1);
   await page.evaluate(()=>window.mount("m24428"));
   await watch();
@@ -60,3 +60,4 @@ try {
   assert.equal(await page.locator(".catalogControls select").count(),0);
   console.log("VPS, Archive, catalog, mirror, position, manual selection and title isolation passed");
 } finally { await browser.close(); }
+
