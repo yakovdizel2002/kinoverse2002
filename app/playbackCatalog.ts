@@ -1,4 +1,5 @@
 import type { Film } from "./data";
+import torrentSources from "./torrentSources.json";
 
 export function isSeries(film: Film) {
   return film[0].startsWith("t") || film[3] === 2 ||
@@ -123,10 +124,14 @@ export const sources: Record<string, [string, string, string]> = {
   ],
 };
 
-export function directMirrors(id: string) {
+export function directMirrors(id: string, season = 0, episode = 0) {
+  const bindings = torrentSources as Record<string, Record<string, string>>;
+  const torrent = bindings[id]?.[season + ":" + episode];
+  const mirrors = torrent ? [{source: "TorrServer", url: torrent, latencyMs: 0}] : [];
   const item = Object.hasOwn(sources, id) ? sources[id] : undefined;
-  if (!item) return [];
+  if (!item) return mirrors;
   return [
+    ...mirrors,
     {source: "VPS", url: playerApi + "/api/open-films/" + id + ".mp4", latencyMs: 0},
     {source: "Internet Archive", url: "https://archive.org/download/" + item[0], latencyMs: 0},
   ];

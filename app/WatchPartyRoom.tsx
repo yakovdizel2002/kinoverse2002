@@ -422,7 +422,7 @@ export function WatchPartyRoom({
 
     const load = async () => {
       try {
-        const direct = directMirrors(film.id);
+        const direct = directMirrors(film.id, film.season || 0, film.episode || 0);
         if (direct.length && !useCatalog) {
           setMirrors(direct);
           setMirrorIdx(0);
