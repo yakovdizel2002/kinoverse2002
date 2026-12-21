@@ -30,7 +30,7 @@ import {
   getPartyRoom,
 } from "./watchParty";
 
-import { getPlaybackCatalog, playerApi, type CatalogData } from "./playbackCatalog";
+import { isSeries, episodeVoices, playbackRequest, getPlaybackCatalog, playerApi, type CatalogData } from "./playbackCatalog";
 
 function formatTime(sec: number): string {
   if (!Number.isFinite(sec) || sec < 0) return "0:00";
@@ -60,7 +60,7 @@ export function filmToPartyFilm(f: Film): PartyFilm {
     title: f[1],
     original: f[8] || "",
     year: Number(f[2] || 0),
-    serial: f[0].startsWith("t") || /сериал|tv show|сезон/i.test(String(f[6] || "")),
+    serial: isSeries(f),
     season: 0,
     episode: 0,
     translation: "",
@@ -436,7 +436,7 @@ export function WatchPartyRoom({
             : 0;
         const hasExplicitTr = Boolean(
           film.translation &&
-            info.translations.some((tr) => tr.id === film.translation),
+            episodeVoices(info, nextSeason, nextEp).some((tr) => tr.id === film.translation),
         );
         const nextTr = hasExplicitTr ? film.translation || "" : "auto";
 
@@ -448,9 +448,9 @@ export function WatchPartyRoom({
           season: String(nextSeason),
           episode: String(nextEp),
           translation: nextTr,
-          ...(hasExplicitTr ? {} : { fast: "true" }),
+          fast: "true",
         });
-        const sres = await fetch(`${playerApi}/api/stream?${q}`, options);
+        const sres = await playbackRequest(`${playerApi}/api/stream?${q}`, options.signal);
         if (!sres.ok) throw new Error(sres.status === 404 ? missing : offline);
         const sdata: {
           streams: { url: string }[];
@@ -471,7 +471,7 @@ export function WatchPartyRoom({
           setMirrors(mirrorList);
           setMirrorIdx(0);
           setStreamUrl(url);
-          if (!hasExplicitTr) {
+          {
             const known = [...mirrorList];
             refresh.current = async () => {
               const res = await fetch(`${playerApi}/api/stream?${q}`, {
@@ -670,6 +670,8 @@ export function WatchPartyRoom({
   const activeSeason =
     catalog?.seasons.find((s) => s.number === (film?.season || catalog.seasons[0]?.number)) ||
     catalog?.seasons[0];
+  const voices = catalog ? episodeVoices(catalog, activeSeason?.number || 0,
+    film?.episode || activeSeason?.episodes[0] || 0) : [];
 
   return (
     <div className="wpWrap">
@@ -757,18 +759,18 @@ export function WatchPartyRoom({
               </label>
             </>
           )}
-          {catalog && catalog.translations.length > 1 && (
+          {catalog && streamUrl && voices.length > 1 && (
             <label>
               {t("Озвучка", "Audio")}
               <select
-                value={mirrors[mirrorIdx]?.translation || film.translation || catalog.translations[0]?.id || ""}
+                value={mirrors[mirrorIdx]?.translation || film.translation || voices[0]?.id || ""}
                 onChange={(e) => {
                   const next = { ...film, translation: e.target.value };
                   setFilm(next);
                   clientRef.current?.changeFilm(next, videoRef.current?.currentTime || 0);
                 }}
               >
-                {catalog.translations.map((tr) => (
+                {voices.map((tr) => (
                   <option key={tr.id} value={tr.id}>
                     {tr.name}
                   </option>

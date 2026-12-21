@@ -1,8 +1,20 @@
+import type { Film } from "./data";
+
+export function isSeries(film: Film) {
+  return film[0].startsWith("t") || film[3] === 2 ||
+    /сериал|сезон|tv show|season/i.test(film[6]);
+}
+
 export type CatalogData = {
   kind: "movie" | "series";
-  seasons: { number: number; episodes: number[] }[];
+  seasons: { number: number; episodes: number[]; voices?: Record<number, string[]> }[];
   translations: { id: string; name: string }[];
 };
+
+export function episodeVoices(info: CatalogData, season: number, episode: number) {
+  const ids = info.seasons.find(s => s.number === season)?.voices?.[episode];
+  return ids ? info.translations.filter(t => ids.includes(t.id)) : info.translations;
+}
 
 export const playerApi =
   typeof window !== "undefined" &&
@@ -19,10 +31,29 @@ type Entry = {
 
 const titles = new Map<string, Entry>();
 
+// Retry a lost connection or a temporary gateway error once within the caller's budget.
+// User cancellation and definitive answers (including 404) must never be retried.
+export async function playbackRequest(url: string, signal: AbortSignal) {
+  for (let attempt = 0; ; attempt++) {
+    signal.throwIfAborted();
+    try {
+      const response = await fetch(url, {
+        signal: AbortSignal.any([signal, AbortSignal.timeout(9000)]),
+        cache: "no-store",
+      });
+      if (attempt || ![502, 503, 504].includes(response.status)) return response;
+      await response.body?.cancel();
+    } catch (error) {
+      if (signal.aborted || attempt) throw error;
+    }
+    await new Promise(resolve => setTimeout(resolve, 450));
+  }
+}
+
 async function loadTitle(key: string, signal: AbortSignal) {
   const params = new URLSearchParams(key);
   for (let attempt = 0; attempt < 2; attempt++) {
-    const response = await fetch(playerApi + "/api/title?" + params, { signal });
+    const response = await playbackRequest(playerApi + "/api/title?" + params, signal);
     if (response.status === 404) {
       params.set("serial", String(params.get("serial") !== "true"));
       continue;

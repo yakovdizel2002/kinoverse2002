@@ -74,6 +74,60 @@ class Stability(unittest.TestCase):
             self.assertEqual(result["translation"], result["mirrors"][0]["translation"])
             self.assertEqual(result["streamUrl"], result["streams"][0]["url"])
 
+    def test_episode_voice_filter_and_fallback(self):
+        calls = []
+
+        class Fake:
+            type = server.TVSeries
+            url = "https://example.test/series"
+            name = "Test"
+            translators = {n: {"name": str(n)} for n in (1, 2, 3, 4)}
+
+            @property
+            def seriesInfo(self):
+                key = next(iter(self.translators))
+                if key == 4:
+                    raise ValueError("Malformed response")
+                return {key: {"episodes": {1: {2 if key == 1 else 1: "episode"}}}}
+
+            def getStream(self, *args, translation):
+                calls.append(translation)
+                if translation == "2":
+                    raise server.requests.HTTPError("503")
+                return translation
+
+        def payload(voice, *args):
+            return {"streams": [{"quality": "720p", "url": voice + ".mp4"}]}
+
+        server._stream_cache.clear()
+        with patch.object(server, "find_title", return_value=Fake()), \
+             patch.object(server, "stream_payload", payload), TestClient(server.app) as client:
+            info = client.get("/api/title?title=test&serial=true").json()
+            self.assertEqual(info["seasons"][0]["voices"]["1"], ["2", "3"])
+            for voice in ["1", "2"]:
+                res = client.get("/api/stream?title=test&serial=true&season=1&episode=1"
+                                 "&fast=true&translation=" + voice)
+                self.assertEqual(res.status_code, 200, res.text)
+                self.assertEqual(res.json()["translation"], "3")
+            self.assertNotIn("1", calls)
+
+    def test_bounded_media_range(self):
+        import httpx
+        calls = []
+
+        def upstream(request):
+            calls.append(request.headers["range"])
+            return httpx.Response(206, content=b"x", headers={"Content-Range": "bytes 0-0/1"})
+
+        proxy = httpx.AsyncClient(transport=httpx.MockTransport(upstream))
+        with patch.object(server, "_video_client", proxy), \
+             patch.object(server, "get_video_url", return_value="https://example.test/test.mp4"), \
+             TestClient(server.app) as client:
+            for header in ["bytes=0-", "bytes=42-", "bytes=10-20", "bytes=-50"]:
+                response = client.get("/api/video/test.mp4", headers={"range": header})
+                self.assertEqual(response.status_code, 206)
+        self.assertEqual(calls, ["bytes=0-4194303", "bytes=42-4194345", "bytes=10-20", "bytes=-50"])
+
     def test_reviews(self):
         with tempfile.TemporaryDirectory() as tmp, \
              patch.object(watch_party, "_GUEST_REVIEWS_FILE", tmp + "/reviews.json"), \

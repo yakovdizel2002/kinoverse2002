@@ -1,5 +1,5 @@
 import { recordWatch, readWatch, clock, part, type Watch } from "./history";
-import { getPlaybackCatalog, playerApi, type CatalogData } from "./playbackCatalog";
+import { isSeries, episodeVoices, playbackRequest, getPlaybackCatalog, playerApi, type CatalogData } from "./playbackCatalog";
 import CinemaPlayer from "./CinemaPlayer";
 import { useEffect, useMemo, useState, useRef } from "react";
 import { Play, ChevronLeft, ChevronRight } from "lucide-react";
@@ -309,6 +309,7 @@ export function CatalogPlayer({
     mirrors: VideoMirror[];
     tried: Set<string>;
     position: number;
+    refreshed: boolean;
   } | null>(null);
   const switching = useRef(false);
   const [voiceNotice, setVoiceNotice] = useState("");
@@ -331,6 +332,21 @@ export function CatalogPlayer({
         if (!next) {
           const response = await fetch(state.query, {
             signal: AbortSignal.any([controller.signal, AbortSignal.timeout(3000)]),
+          }).catch(() => null);
+          if (response?.ok) {
+            const result: VideoResponse = await response.json();
+            state.mirrors = result.mirrors || [];
+            next = state.mirrors.find(unused);
+          }
+        }
+        if (!video.error && video.currentTime > state.position + .1) return;
+        if (!next && !state.refreshed && !controller.signal.aborted) {
+          state.refreshed = true;
+          const fresh = new URL(state.query, document.baseURI);
+          fresh.searchParams.set("refresh", "true");
+          const response = await fetch(fresh, {
+            signal: AbortSignal.any([controller.signal, AbortSignal.timeout(7500)]),
+            cache: "no-store",
           });
           if (response.ok) {
             const result: VideoResponse = await response.json();
@@ -338,8 +354,10 @@ export function CatalogPlayer({
             next = state.mirrors.find(unused);
           }
         }
+        if (!video.error && video.currentTime > state.position + .1) return;
         if (next && !controller.signal.aborted) {
           state.tried.add(next.url);
+          if (state.tried.size > 4) throw Error();
           if (next.translation && next.translation !== translation) {
             setVoiceNotice(en ? "Audio track changed" : "Озвучка изменена");
             setTranslation(next.translation);
@@ -354,15 +372,15 @@ export function CatalogPlayer({
       }
     }
     if (!controller.signal.aborted) {
+      if (!video.error && state && video.currentTime > state.position + .1) return;
       setStream("");
       setError(en ? "Could not load video" : "Не удалось загрузить видео");
     }
   }
 
   const activeRequest = useRef<AbortController | null>(null);
-  const autoVoice = useRef(true);
   useEffect(() => () => activeRequest.current?.abort(), []);
-  const serialHint = film[0].startsWith("t") || /сериал|tv show/i.test(film[6]);
+  const serialHint = isSeries(film);
   const params = new URLSearchParams({
     title: film[1],
     original: film[8] || "",
@@ -372,6 +390,7 @@ export function CatalogPlayer({
   const episodes =
     data?.seasons.find((item) => item.number === season)?.episodes || [];
   const currentIdx = episodes.indexOf(episode);
+  const voices = data ? episodeVoices(data, season, episode) : [];
 
   const lookup = params.toString();
   useEffect(() => {
@@ -393,7 +412,10 @@ export function CatalogPlayer({
   ) {
     setSeason(nextSeason);
     setEpisode(nextEpisode);
-    void play(info, nextSeason, nextEpisode, nextTranslation, autoVoice.current);
+    const available = episodeVoices(info, nextSeason, nextEpisode);
+    const preferred = available.some(t => t.id === nextTranslation) ? nextTranslation : "";
+    setTranslation(preferred || available[0]?.id || "");
+    void play(info, nextSeason, nextEpisode, preferred);
   }
 
   async function play(
@@ -401,11 +423,10 @@ export function CatalogPlayer({
     nextSeason: number,
     nextEpisode: number,
     nextTranslation: string,
-    automatic = false,
+    changeVoice = false,
   ) {
-    autoVoice.current = automatic;
     switching.current = false;
-    backup.current = null;
+    if (!changeVoice) backup.current = null;
     setVoiceNotice("");
     activeRequest.current?.abort();
     const controller = new AbortController();
@@ -414,15 +435,17 @@ export function CatalogPlayer({
     setBusy(true);
     setError("");
     setUnavailable(false);
-    setStream("");
+    if (!changeVoice) setStream("");
     try {
       const query = new URLSearchParams(params);
       query.set("serial", String(info.kind === "series"));
       query.set("season", String(nextSeason));
       query.set("episode", String(nextEpisode));
-      query.set("translation", automatic ? "auto" : nextTranslation);
-      const response = await fetch(playerApi + "/api/stream?" + query, { signal });
+      query.set("translation", nextTranslation || "auto");
+      if (nextTranslation) query.set("fast", "true");
+      const response = await playbackRequest(playerApi + "/api/stream?" + query, signal);
       if (response.status === 404) {
+        if (changeVoice) throw Error();
         setUnavailable(true);
         return;
       }
@@ -434,20 +457,28 @@ export function CatalogPlayer({
       );
       const url = result?.streamUrl || videos.at(-1)?.url || result?.mirrors?.[0]?.url;
       if (!url) {
+        if (changeVoice) throw Error();
         setUnavailable(true);
         return;
       }
-      if (result.translation) setTranslation(result.translation);
-      if (automatic) backup.current = {
+      if (nextTranslation && result.translation && result.translation !== nextTranslation)
+        setVoiceNotice(en ? "Playing another available audio track" : "Включена другая доступная озвучка");
+      setTranslation(result.translation || nextTranslation);
+      backup.current = {
         query: playerApi + "/api/stream?" + query,
         mirrors: result.mirrors || [],
         tried: new Set([url]),
         position: 0,
+        refreshed: false,
       };
       setStream(url);
     } catch {
       if (controller.signal.aborted) return;
-      setError(en ? "Could not load video" : "Не удалось загрузить видео");
+      if (changeVoice) {
+        setVoiceNotice(en ? "Audio unavailable, kept the current track" : "Озвучка недоступна, оставил текущую");
+      } else {
+        setError(en ? "Could not load video" : "Не удалось загрузить видео");
+      }
     } finally {
       if (!controller.signal.aborted) setBusy(false);
     }
@@ -493,12 +524,12 @@ export function CatalogPlayer({
           }
         }
       }
-      const saved = info.translations.find(x => x.id === previous?.voice);
+      const saved = episodeVoices(info, sn, ep).find(x => x.id === previous?.voice);
       const voice = saved?.id ?? info.translations[0]?.id ?? "";
       setSeason(sn);
       setEpisode(ep);
       setTranslation(voice);
-      await play(info, sn, ep, voice, !saved);
+      await play(info, sn, ep, saved?.id || "");
     } catch {
       if (controller.signal.aborted) return;
       setError(
@@ -566,18 +597,17 @@ export function CatalogPlayer({
                   </select>
                 </div>
               )}
-              {data.translations.length > 1 && (
+              {stream && voices.length > 1 && (
                 <select
                   className="epSelectPill"
                   aria-label={en ? "Audio" : "Озвучка"}
                   value={translation}
                   onChange={(event) => {
                     const nextVoice = event.target.value;
-                    setTranslation(nextVoice);
-                    void play(data, season, episode, nextVoice);
+                    void play(data, season, episode, nextVoice, true);
                   }}
                 >
-                  {data.translations.map((item) => (
+                  {voices.map((item) => (
                     <option key={item.id} value={item.id}>
                       {item.name}
                     </option>
@@ -586,7 +616,9 @@ export function CatalogPlayer({
               )}
             </div>
           )}
-          {busy && <small role="status">{en ? "Starting video…" : "Запускаем видео…"}</small>}
+          {busy && <small role="status">{stream
+            ? (en ? "Checking audio…" : "Проверяем озвучку…")
+            : (en ? "Starting video…" : "Запускаем видео…")}</small>}
           {unavailable && (
             <p role="status">
               <span>{en ? "Video is not available yet" : "Видео пока нет"}</span>{" "}
@@ -689,7 +721,7 @@ export function CatalogPlayer({
           {error && (
             <p role="alert">
               {error}{" "}
-              <button onClick={() => data ? play(data, season, episode, translation, autoVoice.current) : activatePlayer()}>
+              <button onClick={() => data ? play(data, season, episode, translation) : activatePlayer()}>
                 {en ? "Retry" : "Повторить"}
               </button>
             </p>
