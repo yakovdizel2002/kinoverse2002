@@ -10,6 +10,20 @@ import watch_party
 
 
 class Stability(unittest.TestCase):
+    def test_restricted_movie_skips_voice_requests(self):
+        from bs4 import BeautifulSoup
+        from types import SimpleNamespace
+
+        source = SimpleNamespace(soup=BeautifulSoup(
+            '<div id="player"><div class="b-player__restricted"></div></div>', "html.parser"))
+        with patch.object(server, "find_title", return_value=source), \
+             patch.object(server, "title_payload") as payload, TestClient(server.app) as client:
+            response = client.get("/api/stream?title=Restricted")
+            self.assertEqual(response.status_code, 404)
+            payload.assert_not_called()
+        source.soup.select_one("#player").append(source.soup.new_tag("div", id="cdnplayer"))
+        self.assertFalse(server.movie_restricted(source))
+
     def test_title_lookup(self):
         class Title:
             ok = True

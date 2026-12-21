@@ -4,8 +4,6 @@ import copy
 from functools import wraps
 from concurrent.futures import Future
 import asyncio
-import html
-import logging
 import re
 import secrets
 import socket
@@ -19,7 +17,7 @@ from urllib.parse import urlsplit
 import httpx
 
 from fastapi import FastAPI, HTTPException, Query, Request
-from fastapi.responses import JSONResponse, Response, StreamingResponse
+from fastapi.responses import Response, StreamingResponse
 from starlette.background import BackgroundTask
 from fastapi.middleware.cors import CORSMiddleware
 from HdRezkaApi import HdRezkaApi
@@ -154,9 +152,6 @@ try:
 except ImportError:
     pass
 
-# The iframe resolver runs on the VPS; the Mini App only receives public URLs.
-_player_cache = {}
-_player_log = logging.getLogger("uvicorn.error")
 _video_tokens = {}
 _video_lock = threading.Lock()
 _VIDEO_TOKEN_TTL = 4 * 3600
@@ -317,136 +312,6 @@ def get_video_url(token):
         return url
 
 
-def _iframe_url(value):
-    if not isinstance(value, str):
-        return None
-    value = re.sub(r"\s+", "", html.unescape(value))
-    if value.startswith("//"):
-        value = "https:" + value
-    parsed = urlsplit(value)
-    if parsed.scheme not in {"http", "https"} or not parsed.netloc:
-        return None
-    return value
-
-
-def _player_links(source, payload):
-    if source == "kinobox":
-        rows = payload if isinstance(payload, list) else payload.get("data", []) if isinstance(payload, dict) else []
-        fields = ("iframeUrl", "iframe_url", "iframe", "url")
-    elif source == "alloha":
-        rows = [payload.get("data", {})] if isinstance(payload, dict) else []
-        fields = ("iframe_url",)
-    elif source == "videocdn":
-        rows = payload.get("data", []) if isinstance(payload, dict) else []
-        fields = ("iframe_url",)
-    else:
-        rows = payload.get("results", []) if isinstance(payload, dict) else []
-        fields = ("link",)
-    if isinstance(rows, dict):
-        rows = [rows]
-    links = []
-    for row in rows if isinstance(rows, list) else []:
-        if not isinstance(row, dict):
-            continue
-        for field in fields:
-            url = _iframe_url(row.get(field))
-            if url and url not in [item["iframeUrl"] for item in links]:
-                item = {"source": source, "iframeUrl": url}
-                name = row.get("name") or row.get("balancer") or row.get("title")
-                if isinstance(name, str) and name.strip():
-                    item["name"] = name.strip()
-                links.append(item)
-    return links
-
-
-@app.get("/api/players/{kinopoisk_id}")
-async def resolve_player(kinopoisk_id: int):
-    if kinopoisk_id <= 0:
-        raise HTTPException(400, "invalid_kinopoisk_id")
-    now = time.monotonic()
-    cached = _player_cache.get(kinopoisk_id)
-    if cached and cached[0] > now:
-        return cached[1]
-
-    domain = os.getenv("DOMAIN", "").strip()
-    sources = {
-        "kinobox": ("https://api.kinobox.tv/api/players", {"kinopoisk": kinopoisk_id, "domain": domain}),
-        "alloha": ("https://api.alloha.tv/", {"token": os.getenv("ALLOHA_TOKEN", ""), "kp": kinopoisk_id}),
-        "videocdn": ("https://api.videocdn.tv/api/short", {"api_token": os.getenv("VIDEOCDN_TOKEN", ""), "kinopoisk_id": kinopoisk_id}),
-        "kodik": ("https://kodik-api.com/search", {"token": os.getenv("KODIK_TOKEN", ""), "kinopoisk_id": kinopoisk_id}),
-    }
-    started = time.monotonic()
-    proxy = os.getenv("PLAYER_PROXY_URL") or None
-    async with httpx.AsyncClient(follow_redirects=True, proxy=proxy) as client:
-        async def fetch(source, url, params):
-            source_started = time.monotonic()
-            if source != "kinobox" and not (params.get("token") or params.get("api_token")):
-                _player_log.info("source=%s status=skipped_no_token tookMs=0 count=0", source)
-                return source, []
-            try:
-                headers = {"Accept": "application/json", "User-Agent": "Mozilla/5.0"}
-                if source == "kinobox" and domain:
-                    headers.update({"Origin": f"https://{domain}", "Referer": f"https://{domain}/"})
-                response = await client.get(url, params=params, headers=headers, timeout=2.5)
-                body_prefix = response.text[:500].replace("\n", " ") if source == "kinobox" else ""
-                response.raise_for_status()
-                try:
-                    links = _player_links(source, response.json())
-                except ValueError:
-                    links = []
-                _player_log.info("source=%s status=%s tookMs=%s count=%s body=%r", source,
-                                 response.status_code, round((time.monotonic() - source_started) * 1000),
-                                 len(links), body_prefix)
-                return source, links
-            except asyncio.CancelledError:
-                _player_log.info("source=%s status=cancelled tookMs=%s count=0", source,
-                                 round((time.monotonic() - source_started) * 1000))
-                raise
-            except httpx.HTTPStatusError as exc:
-                _player_log.info("source=%s status=%s tookMs=%s count=0 body=%r", source,
-                                 exc.response.status_code, round((time.monotonic() - source_started) * 1000),
-                                 exc.response.text[:500].replace("\n", " ") if source == "kinobox" else "")
-                return source, []
-            except Exception as exc:
-                _player_log.info("source=%s status=%s tookMs=%s count=0 error=%s", source,
-                                 type(exc).__name__, round((time.monotonic() - source_started) * 1000), str(exc)[:160])
-                return source, []
-
-        tasks = {asyncio.create_task(fetch(name, *spec)) for name, spec in sources.items()}
-        collected = []
-        winner = None
-        try:
-            deadline = started + 4
-            while tasks and winner is None:
-                done, tasks = await asyncio.wait(tasks, timeout=max(0, deadline - time.monotonic()), return_when=asyncio.FIRST_COMPLETED)
-                if not done:
-                    break
-                for task in done:
-                    source, links = task.result()
-                    if links:
-                        collected.extend(links)
-                        if winner is None:
-                            winner = links[0]
-                # Include results already completed before cancellation, including same tick.
-                ready = {task for task in tasks if task.done()}
-                tasks -= ready
-                for task in ready:
-                    source, links = task.result()
-                    collected.extend(links)
-            if winner:
-                alternatives = [item for item in collected if item is not winner]
-                result = {"source": winner["source"], "iframeUrl": winner["iframeUrl"],
-                          "alternatives": alternatives, "tookMs": round((time.monotonic() - started) * 1000)}
-                if len(_player_cache) >= 500:
-                    _player_cache.pop(next(iter(_player_cache)))
-                _player_cache[kinopoisk_id] = (time.monotonic() + 600, result)
-                _player_log.info("%s won for %s in %sms", winner["source"], kinopoisk_id, result["tookMs"])
-                return result
-            return JSONResponse(status_code=502, content={"error": "no_source"})
-        finally:
-            for task in tasks:
-                task.cancel()
-            await asyncio.gather(*tasks, return_exceptions=True)
 app.add_middleware(
     CORSMiddleware,
     allow_origins=["http://localhost:3000", "http://127.0.0.1:3000"],
@@ -498,6 +363,13 @@ def fix_translators(rezka):
             }
             for node in nodes
         }
+
+
+def movie_restricted(rezka):
+    if getattr(rezka, "soup", None) is None:
+        return False
+    player = rezka.soup.select_one("#player .b-player__restricted")
+    return player is not None and rezka.soup.select_one("#player #cdnplayer") is None
 
 
 def find_title(title, original, year, serial):
@@ -765,6 +637,9 @@ def title_stream(
             return payload
 
         rezka = find_title(title, original, year, serial)
+        # A restriction replaces the entire movie player, independent of voice.
+        if not serial and movie_restricted(rezka):
+            raise HTTPException(404, "Видео пока недоступно")
         info = title_payload(rezka)
         available = [t["id"] for t in info["translations"]]
         if serial:
