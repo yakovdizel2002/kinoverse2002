@@ -1077,12 +1077,59 @@ form small {
 /* === Home Left Sidebar: Global Chat (bigger) + Fresh Ratings table (smaller) === */
 .homeLayout {
   display: grid;
-  grid-template-columns: 300px minmax(0, 1fr);
+  grid-template-columns: clamp(230px, 18vw, 300px) minmax(0, 1fr) clamp(254px, 19vw, 310px);
   gap: 20px;
   align-items: start;
 }
 .homeMain {
   min-width: 0;
+}
+.viewingFeed {
+  position: sticky;
+  top: 84px;
+  max-height: min(854px, calc(100dvh - 100px));
+  min-width: 0;
+}
+.viewingFeed .sideHead svg { color: #b59aff; }
+.viewingFeed p { margin: 14px; font-size: 13px; color: #b7b3cd; }
+.viewingList {
+  overflow: auto;
+  scrollbar-width: thin;
+  scrollbar-color: #494064 transparent;
+}
+.viewingCard {
+  display: grid;
+  transition: background-color 0.18s;
+  width: 100%;
+  grid-template-columns: 64px minmax(0, 1fr);
+  align-items: start;
+  padding: 14px 12px;
+  text-align: left;
+  gap: 11px;
+  border-bottom: 1px solid #252238;
+  font-size: 14px;
+  line-height: 1.35;
+  overflow-wrap: anywhere;
+}
+.viewingCard:hover, .viewingCard:focus-visible { background: #211d31; }
+.viewingCard img { width: 64px; height: 96px; object-fit: cover; border-radius: 8px; }
+.viewingCard small { display: block; margin: 4px 0 6px; color: #b59aff; }
+.viewingSynopsis, .viewingCard strong {
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  overflow: hidden;
+}
+.viewingSynopsis { -webkit-line-clamp: 4; color: #c9c6d6; font-size: 12px; line-height: 1.45; }
+@media (min-width: 1025px) {
+  .homeMain .intro { max-width: max(65%, 330px); }
+  .homeMain h1 { font-size: clamp(30px, 2.8vw, 48px); }
+  .homeMain .rail article { flex-basis: calc((100% - 54px) / 4); }
+}
+@media (min-width: 1025px) and (max-width: 1280px) {
+  .homeLayout { gap: 12px; }
+  .homeMain .rail article { flex-basis: calc((100% - 36px) / 3); }
+  .homeMain .meta, .homeMain .actions { flex-wrap: wrap; }
 }
 .homeSidebar {
   display: flex;
@@ -1304,8 +1351,14 @@ form small {
 
 @media (max-width: 1024px) {
   .homeLayout {
-    grid-template-columns: 1fr;
+    grid-template-columns: minmax(0, 1fr);
   }
+  .homeMain { display: contents; }
+  .homeMain .hero { order: -2; }
+  .viewingFeed { position: static; order: -1; max-height: none; }
+  .viewingList { display: flex; scroll-snap-type: x mandatory; }
+  .viewingCard { flex: 0 0 min(90%, 320px); scroll-snap-align: start; border-right: 1px solid #252238; }
+  .viewingCard:only-child { flex-basis: 100%; }
   .homeSidebar {
     position: static;
     order: 2;

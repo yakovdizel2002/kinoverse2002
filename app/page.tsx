@@ -98,6 +98,33 @@ function getSearchIndex() {
   return (searchIndex ??= buildIndex(ruFilms, englishCatalog(), aliases));
 }
 const codes = new Map(Object.entries(aliases).map(([m, id]) => [id, m]));
+function ViewingCard({ film, en, open }: { film: Film; en: boolean; open: (f: Film) => void }) {
+  const ref = useRef<HTMLButtonElement>(null);
+  const [overview, setOverview] = useState(film[7]);
+  useEffect(() => {
+    if (film[7] || !ref.current) return;
+    const controller = new AbortController();
+    const observer = new IntersectionObserver(([entry]) => {
+      if (!entry.isIntersecting) return;
+      observer.disconnect();
+      lookup(codes.get(film[0]) || film[0], en, controller.signal)
+        .then(data => setOverview(data.overview))
+        .catch(() => {});
+    });
+    observer.observe(ref.current);
+    return () => { observer.disconnect(); controller.abort(); };
+  }, [film, en]);
+  return (
+    <button ref={ref} className="viewingCard" onClick={() => open(film)}>
+      <img {...artwork(film)} sizes="64px" alt="" />
+      <span>
+        <strong>{film[1]}</strong>
+        <small>{[film[2], film[4]].filter(Boolean).join(" · ")}</small>
+        <span className="viewingSynopsis">{film[7] || overview || (en ? "View details" : "Подробнее о фильме")}</span>
+      </span>
+    </button>
+  );
+}
 function Score({ film }: { film: Film }) {
   return (
     <span className="score">
@@ -699,7 +726,6 @@ export default function App() {
                 <History items={unfinished} en={en} onPlay={resume} />
               </section>
             )}
-            {!!recent.length && row(t("Что смотрят зрители", "Recently watched by viewers"), recent)}
             {row(
               t("Сейчас в тренде", "Trending now"),
               trends.length ? trends : popular.map((i) => films[i]),
@@ -720,6 +746,22 @@ export default function App() {
               [9, 18, 12, 4, 6, 15].map((i) => films[i]),
             )}
             </div>
+            <aside className="sideBox viewingFeed" aria-labelledby="viewingTitle">
+              <div className="sideHead" id="viewingTitle">
+                <span><Clapperboard size={17} />{t("Что смотрят зрители", "Recently watched")}</span>
+              </div>
+              {recent.items?.length ? (
+                <div className="viewingList">
+                  {recent.items.map(f => <ViewingCard key={f[0] + en} film={f} en={en} open={open} />)}
+                </div>
+              ) : (
+                <p role="status">{recent.failed
+                  ? t("Не удалось обновить ленту. Попробуем снова через 20 секунд.", "Unable to refresh. Retrying in 20 seconds.")
+                  : recent.items
+                    ? t("Здесь появятся фильмы и сериалы, которые зрители начнут смотреть.", "Films and shows will appear here when someone starts watching.")
+                    : t("Загружаем ленту…", "Loading…")}</p>
+              )}
+            </aside>
           </div>
         ) : (
           <>

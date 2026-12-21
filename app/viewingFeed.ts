@@ -20,7 +20,8 @@ export function reportStart(film: string) {
 }
 
 export function useViewingFeed(active: boolean, en: boolean, catalog: Map<string, Film>) {
-  const [items, setItems] = useState<Film[]>([]);
+  const [items, setItems] = useState<Film[]>();
+  const [failed, setFailed] = useState(false);
   useEffect(() => {
     if (!active) return;
     let controller: AbortController | undefined;
@@ -32,7 +33,7 @@ export function useViewingFeed(active: boolean, en: boolean, catalog: Map<string
       const { signal } = controller;
       try {
         const response = await request("viewing_feed", undefined, signal);
-        if (!response.ok) return;
+        if (!response.ok) throw Error();
         const { films }: { films: string[] } = await response.json();
         const rows = await Promise.all(films.map(async id => {
           if (cache.has(id)) return cache.get(id);
@@ -42,11 +43,18 @@ export function useViewingFeed(active: boolean, en: boolean, catalog: Map<string
             return film;
           } catch { return undefined; }
         }));
-        if (!signal.aborted) setItems(rows.filter((item): item is Film => !!item));
-      } catch { /* Keep the last successful feed when offline. */ }
+        if (!signal.aborted) {
+          const found = rows.filter((item): item is Film => !!item);
+          if (films.length && !found.length) throw Error();
+          setItems(found);
+          setFailed(false);
+        }
+      } catch {
+        if (!signal.aborted) setFailed(true);
+      }
     }
     void refresh();
-    const timer = window.setInterval(refresh, 15000);
+    const timer = window.setInterval(refresh, 20000);
     document.addEventListener("visibilitychange", refresh);
     window.addEventListener("wc-viewing", refresh);
     return () => {
@@ -56,5 +64,5 @@ export function useViewingFeed(active: boolean, en: boolean, catalog: Map<string
       window.removeEventListener("wc-viewing", refresh);
     };
   }, [active, en, catalog]);
-  return items;
+  return { items, failed };
 }
