@@ -441,7 +441,8 @@ export default function CinemaPlayer({
             } catch {}
           props.onLoadedMetadata?.(e);
         }}
-        onPlaying={() => {
+        onPlaying={(event) => {
+          if (!started.current) props.onPlaying?.(event);
           started.current = true;
           setStuck(false);
           play(true);

@@ -424,6 +424,17 @@ Deno.serve(async (req) => {
   );
 
   try {
+    if (data.action === "viewing_start") {
+      const film = aliases.get(data.film) ?? data.film;
+      if (typeof film !== "string" || (!allowed.includes(film) && !FILM_RE.test(film)))
+        return fail(400);
+      await db.rpc("wc_start_film", { title_id: film }).throwOnError();
+      return new Response(null, { status: 204, headers: cors });
+    }
+    if (data.action === "viewing_feed") {
+      const { data: feed } = await db.from("wc_viewing_feed").select("films").single().throwOnError();
+      return Response.json({ films: feed.films.slice(0, 24) }, { headers: cors });
+    }
     if (data.action === "scores") {
       const { data: scores } = await db.rpc("wc_scores").throwOnError();
       return Response.json({ scores }, { headers: cors });

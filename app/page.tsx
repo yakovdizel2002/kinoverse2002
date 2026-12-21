@@ -4,6 +4,7 @@ import { followLink, episodeLinkTarget } from "./seriesFollow";
 import { queueFlags, useLibrarySync } from "./librarySync";
 import { History, Meter, useHistory, clock, part, type Watch } from "./history";
 import { lookup, useCatalog } from "./catalog";
+import { useViewingFeed } from "./viewingFeed";
 import { englishFilms } from "./english";
 
 import { lazy, Suspense, useMemo, useEffect, useRef, useState } from "react";
@@ -157,6 +158,7 @@ export default function App() {
   const base = en ? englishCatalog() : ruFilms;
 
   const byId = useMemo(() => new Map(base.map((f) => [f[0], f])), [base]);
+  const recent = useViewingFeed(tab === 0 && !selected && !person, en, byId);
 
   const canonical = (f: Film) => byId.get(aliases[f[0]] || f[0]) || f;
   const { trends, films, visible, remoteIds } = useMemo(() => {
@@ -697,6 +699,7 @@ export default function App() {
                 <History items={unfinished} en={en} onPlay={resume} />
               </section>
             )}
+            {!!recent.length && row(t("Что смотрят зрители", "Recently watched by viewers"), recent)}
             {row(
               t("Сейчас в тренде", "Trending now"),
               trends.length ? trends : popular.map((i) => films[i]),

@@ -1,6 +1,7 @@
 import { recordWatch, readWatch, clock, part, type Watch } from "./history";
 import { isSeries, episodeVoices, playbackRequest, getPlaybackCatalog, playerApi, type CatalogData } from "./playbackCatalog";
 import CinemaPlayer from "./CinemaPlayer";
+import { reportStart } from "./viewingFeed";
 import { useEffect, useMemo, useState, useRef } from "react";
 import { Play, ChevronLeft, ChevronRight } from "lucide-react";
 import { apiURL, communityURL } from "./endpoints";
@@ -629,6 +630,7 @@ export function CatalogPlayer({
           {stream && (
             <>
               <CinemaPlayer
+                onPlaying={() => reportStart(film[0])}
                 en={en}
                 caption={
                   film[1] + (episode ? " · S" + season + " E" + episode : "")
@@ -812,6 +814,7 @@ export function Player({
     <div className="player">
       {playing ? (
         <CinemaPlayer
+          onPlaying={() => reportStart(film[0])}
           en={en}
           caption={title}
           playsInline

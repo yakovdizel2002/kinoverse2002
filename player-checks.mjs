@@ -8,12 +8,19 @@ const bundle = await build({
     contents: `
 import {createRoot} from "react-dom/client";
 import CinemaPlayer from "./app/CinemaPlayer";
-createRoot(document.querySelector("dialog")).render(<CinemaPlayer muted en={false} caption="Test"/>)
+import {reportStart} from "./app/viewingFeed";
+window.starts = [];
+window.fetch = async (_, options) => {
+  window.starts.push(JSON.parse(options.body));
+  return new Response(null, {status:204});
+};
+createRoot(document.querySelector("dialog")).render(<CinemaPlayer muted en={false} caption="Test" onPlaying={() => reportStart("m10378")}/>)
 `,
     resolveDir: process.cwd(),
     loader: "tsx",
   },
   bundle: true,
+  define: { "process.env.NEXT_PUBLIC_FUNCTIONS_URL": '""', "process.env.NEXT_PUBLIC_STANDALONE": '"0"' },
   jsx: "automatic",
   write: false,
 });
@@ -45,6 +52,10 @@ try {
     v.srcObject = canvas.captureStream(10);
     await v.play();
   });
+  await video.evaluate(async v => { v.pause(); await v.play(); });
+  assert.deepEqual(await p.evaluate(() => window.starts), [
+    { action: "viewing_start", film: "m10378" },
+  ]);
   const full = p.locator(".wcBar button").last(),
     mini = p.locator(".wcBar button").nth(-2);
   for (const denied of [true, false]) {
