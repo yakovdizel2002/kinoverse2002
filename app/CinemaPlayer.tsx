@@ -119,10 +119,27 @@ export default function CinemaPlayer({
     recoverAt.current = null;
     setStuck(false);
     const v = video.current;
-    if (v && props.autoPlay) void v.play().catch(() => wait(false));
+    if (!v || !props.autoPlay) return;
+    let disposed = false;
+    void v.play().catch(async error => {
+      if (disposed) return;
+      if (error?.name === "NotAllowedError" && !v.muted) {
+        v.muted = true;
+        try {
+          await v.play();
+          if (!disposed) setNeedsSound(true);
+          return;
+        } catch {
+          v.muted = false;
+        }
+      }
+      if (!disposed) wait(false);
+    });
+    return () => { disposed = true; };
   }, [props.src, props.autoPlay]);
   const recoverAt = useRef<number | null>(null);
   const retried = useRef(false);
+  const [needsSound, setNeedsSound] = useState(false);
   const [stuck, setStuck] = useState(false);
   const [autoNextLeft, setAutoNextLeft] = useState<number | null>(null);
   const autoNextTimer = useRef<ReturnType<typeof setInterval> | undefined>(undefined);
@@ -159,8 +176,17 @@ export default function CinemaPlayer({
   }
   useEffect(() => {
     const v = video.current!;
-    let lastTime = v.currentTime,
-      since = performance.now();
+    let lastTime = v.currentTime, since = performance.now(), lastBuffered = 0;
+    const startupLimit = since + 35000;
+    const progress = () => {
+      const end = v.buffered.length ? v.buffered.end(v.buffered.length - 1) : 0;
+      // MP4 indexes can take several MB. Before loadedmetadata, buffered is still empty.
+      if (!started.current && (v.readyState === 0 || end > lastBuffered)) {
+        since = performance.now();
+      }
+      lastBuffered = end;
+    };
+    v.addEventListener("progress", progress);
     const id = setInterval(() => {
       if (
         v.paused ||
@@ -173,17 +199,24 @@ export default function CinemaPlayer({
         since = performance.now();
         return;
       }
-      if (performance.now() - since < (retried.current ? 10000 : 6000)) return;
+      const timeout = !started.current || v.seeking ? 12000 : 8000;
+      const now = performance.now();
+      if (now - since < timeout && (started.current || retried.current || now < startupLimit)) return;
       since = performance.now();
-      if (!retried.current) reconnect();
+      if (onStuck) {
+        retried.current = true;
+        onStuck(v);
+      } else if (!retried.current) reconnect();
       else {
         v.pause();
-        onStuck?.(v);
         setStuck(true);
         wait(false);
       }
     }, 500);
-    return () => clearInterval(id);
+    return () => {
+      v.removeEventListener("progress", progress);
+      clearInterval(id);
+    };
   }, [props.src]);
   const started = useRef(false),
     sent = useRef(-1);
@@ -216,6 +249,12 @@ export default function CinemaPlayer({
     document.addEventListener("visibilitychange", visibility);
     return () => {
       flush();
+      // Removing a video from the DOM does not reliably stop an open range request.
+      if (!v.isConnected) {
+        v.pause();
+        v.removeAttribute("src");
+        v.load();
+      }
       window.removeEventListener("pagehide", flush);
       document.removeEventListener("visibilitychange", visibility);
     };
@@ -422,7 +461,7 @@ export default function CinemaPlayer({
           wait(false);
         }}
         onError={(e) => {
-          if (!retried.current && e.currentTarget.error?.code === 2) {
+          if (!onStuck && !retried.current && e.currentTarget.error?.code === 2) {
             reconnect();
             return;
           }
@@ -430,9 +469,10 @@ export default function CinemaPlayer({
           play(false);
           props.onError?.(e);
         }}
-        onVolumeChange={(e) =>
-          level(e.currentTarget.muted ? 0 : e.currentTarget.volume)
-        }
+        onVolumeChange={(e) => {
+          level(e.currentTarget.muted ? 0 : e.currentTarget.volume);
+          if (!e.currentTarget.muted) setNeedsSound(false);
+        }}
         onEnded={(e) => {
           play(false);
           checkpoint(e.currentTarget, true);
@@ -471,6 +511,13 @@ export default function CinemaPlayer({
         }}
       />
       <div className="wcCaption">{caption}</div>
+      {needsSound && (
+        <button type="button" className="wcEnableSound" onClick={() => {
+          if (video.current) video.current.muted = false;
+        }}>
+          <Volume2 /> {t("Включить звук", "Enable sound")}
+        </button>
+      )}
       {skipIntro && playing && duration > 120 && time >= 5 && time < 120 && (
         <button
           type="button"

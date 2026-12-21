@@ -4,8 +4,6 @@ import copy
 from functools import wraps
 from concurrent.futures import Future
 import asyncio
-import html
-import logging
 import re
 import secrets
 import socket
@@ -19,7 +17,7 @@ from urllib.parse import urlsplit
 import httpx
 
 from fastapi import FastAPI, HTTPException, Query, Request
-from fastapi.responses import JSONResponse, Response, StreamingResponse
+from fastapi.responses import Response, StreamingResponse
 from starlette.background import BackgroundTask
 from fastapi.middleware.cors import CORSMiddleware
 from HdRezkaApi import HdRezkaApi
@@ -59,7 +57,7 @@ def _submit(fn, *args):
 def _singleflight(fn):
     @wraps(fn)
     def wrapped(request, **params):
-        key = (str(request.base_url), tuple(sorted(params.items())))
+        key = (fn, str(request.base_url), tuple(sorted(params.items())))
         with _flights_lock:
             owner = key not in _flights
             future = _flights.setdefault(key, Future())
@@ -96,7 +94,12 @@ class TimedRequests:
         proxy = os.getenv("REZKA_PROXY_URL")
         if proxy:
             kwargs["proxies"] = {"http": proxy, "https": proxy}
-        return _session().post(*args, **kwargs)
+        response = _session().post(*args, **kwargs)
+        action = (kwargs.get("data") or {}).get("action")
+        if action and response.status_code in (502, 503, 504):
+            # Keep source failures distinct from empty search results.
+            response.raise_for_status()
+        return response
 
 
 rezka_api.requests = TimedRequests
@@ -149,9 +152,6 @@ try:
 except ImportError:
     pass
 
-# The iframe resolver runs on the VPS; the Mini App only receives public URLs.
-_player_cache = {}
-_player_log = logging.getLogger("uvicorn.error")
 _video_tokens = {}
 _video_lock = threading.Lock()
 _VIDEO_TOKEN_TTL = 4 * 3600
@@ -312,136 +312,6 @@ def get_video_url(token):
         return url
 
 
-def _iframe_url(value):
-    if not isinstance(value, str):
-        return None
-    value = re.sub(r"\s+", "", html.unescape(value))
-    if value.startswith("//"):
-        value = "https:" + value
-    parsed = urlsplit(value)
-    if parsed.scheme not in {"http", "https"} or not parsed.netloc:
-        return None
-    return value
-
-
-def _player_links(source, payload):
-    if source == "kinobox":
-        rows = payload if isinstance(payload, list) else payload.get("data", []) if isinstance(payload, dict) else []
-        fields = ("iframeUrl", "iframe_url", "iframe", "url")
-    elif source == "alloha":
-        rows = [payload.get("data", {})] if isinstance(payload, dict) else []
-        fields = ("iframe_url",)
-    elif source == "videocdn":
-        rows = payload.get("data", []) if isinstance(payload, dict) else []
-        fields = ("iframe_url",)
-    else:
-        rows = payload.get("results", []) if isinstance(payload, dict) else []
-        fields = ("link",)
-    if isinstance(rows, dict):
-        rows = [rows]
-    links = []
-    for row in rows if isinstance(rows, list) else []:
-        if not isinstance(row, dict):
-            continue
-        for field in fields:
-            url = _iframe_url(row.get(field))
-            if url and url not in [item["iframeUrl"] for item in links]:
-                item = {"source": source, "iframeUrl": url}
-                name = row.get("name") or row.get("balancer") or row.get("title")
-                if isinstance(name, str) and name.strip():
-                    item["name"] = name.strip()
-                links.append(item)
-    return links
-
-
-@app.get("/api/players/{kinopoisk_id}")
-async def resolve_player(kinopoisk_id: int):
-    if kinopoisk_id <= 0:
-        raise HTTPException(400, "invalid_kinopoisk_id")
-    now = time.monotonic()
-    cached = _player_cache.get(kinopoisk_id)
-    if cached and cached[0] > now:
-        return cached[1]
-
-    domain = os.getenv("DOMAIN", "").strip()
-    sources = {
-        "kinobox": ("https://api.kinobox.tv/api/players", {"kinopoisk": kinopoisk_id, "domain": domain}),
-        "alloha": ("https://api.alloha.tv/", {"token": os.getenv("ALLOHA_TOKEN", ""), "kp": kinopoisk_id}),
-        "videocdn": ("https://api.videocdn.tv/api/short", {"api_token": os.getenv("VIDEOCDN_TOKEN", ""), "kinopoisk_id": kinopoisk_id}),
-        "kodik": ("https://kodik-api.com/search", {"token": os.getenv("KODIK_TOKEN", ""), "kinopoisk_id": kinopoisk_id}),
-    }
-    started = time.monotonic()
-    proxy = os.getenv("PLAYER_PROXY_URL") or None
-    async with httpx.AsyncClient(follow_redirects=True, proxy=proxy) as client:
-        async def fetch(source, url, params):
-            source_started = time.monotonic()
-            if source != "kinobox" and not (params.get("token") or params.get("api_token")):
-                _player_log.info("source=%s status=skipped_no_token tookMs=0 count=0", source)
-                return source, []
-            try:
-                headers = {"Accept": "application/json", "User-Agent": "Mozilla/5.0"}
-                if source == "kinobox" and domain:
-                    headers.update({"Origin": f"https://{domain}", "Referer": f"https://{domain}/"})
-                response = await client.get(url, params=params, headers=headers, timeout=2.5)
-                body_prefix = response.text[:500].replace("\n", " ") if source == "kinobox" else ""
-                response.raise_for_status()
-                try:
-                    links = _player_links(source, response.json())
-                except ValueError:
-                    links = []
-                _player_log.info("source=%s status=%s tookMs=%s count=%s body=%r", source,
-                                 response.status_code, round((time.monotonic() - source_started) * 1000),
-                                 len(links), body_prefix)
-                return source, links
-            except asyncio.CancelledError:
-                _player_log.info("source=%s status=cancelled tookMs=%s count=0", source,
-                                 round((time.monotonic() - source_started) * 1000))
-                raise
-            except httpx.HTTPStatusError as exc:
-                _player_log.info("source=%s status=%s tookMs=%s count=0 body=%r", source,
-                                 exc.response.status_code, round((time.monotonic() - source_started) * 1000),
-                                 exc.response.text[:500].replace("\n", " ") if source == "kinobox" else "")
-                return source, []
-            except Exception as exc:
-                _player_log.info("source=%s status=%s tookMs=%s count=0 error=%s", source,
-                                 type(exc).__name__, round((time.monotonic() - source_started) * 1000), str(exc)[:160])
-                return source, []
-
-        tasks = {asyncio.create_task(fetch(name, *spec)) for name, spec in sources.items()}
-        collected = []
-        winner = None
-        try:
-            deadline = started + 4
-            while tasks and winner is None:
-                done, tasks = await asyncio.wait(tasks, timeout=max(0, deadline - time.monotonic()), return_when=asyncio.FIRST_COMPLETED)
-                if not done:
-                    break
-                for task in done:
-                    source, links = task.result()
-                    if links:
-                        collected.extend(links)
-                        if winner is None:
-                            winner = links[0]
-                # Include results already completed before cancellation, including same tick.
-                ready = {task for task in tasks if task.done()}
-                tasks -= ready
-                for task in ready:
-                    source, links = task.result()
-                    collected.extend(links)
-            if winner:
-                alternatives = [item for item in collected if item is not winner]
-                result = {"source": winner["source"], "iframeUrl": winner["iframeUrl"],
-                          "alternatives": alternatives, "tookMs": round((time.monotonic() - started) * 1000)}
-                if len(_player_cache) >= 500:
-                    _player_cache.pop(next(iter(_player_cache)))
-                _player_cache[kinopoisk_id] = (time.monotonic() + 600, result)
-                _player_log.info("%s won for %s in %sms", winner["source"], kinopoisk_id, result["tookMs"])
-                return result
-            return JSONResponse(status_code=502, content={"error": "no_source"})
-        finally:
-            for task in tasks:
-                task.cancel()
-            await asyncio.gather(*tasks, return_exceptions=True)
 app.add_middleware(
     CORSMiddleware,
     allow_origins=["http://localhost:3000", "http://127.0.0.1:3000"],
@@ -495,6 +365,13 @@ def fix_translators(rezka):
         }
 
 
+def movie_restricted(rezka):
+    if getattr(rezka, "soup", None) is None:
+        return False
+    player = rezka.soup.select_one("#player .b-player__restricted")
+    return player is not None and rezka.soup.select_one("#player #cdnplayer") is None
+
+
 def find_title(title, original, year, serial):
     key = (normalized(title), normalized(original), year, serial)
     with _title_lock:
@@ -503,17 +380,35 @@ def find_title(title, original, year, serial):
         return cached[0]
     origin = os.getenv("REZKA_ORIGIN", "https://rezka.ag/")
     targets = {normalized_title_match(title), normalized_title_match(original)} - {""}
+    visited = set()
+
+    def priority(item):
+        exact = normalized_title_match(item.get("title") or "") in targets
+        year_hint = bool(year and str(year) in item["url"])
+        return (not exact, not year_hint)
+
     for query in dict.fromkeys((original, title)):
         if not query:
             continue
         results = HdRezkaSearch(origin)(query)
-        for item in results[:8]:
+        # Sort cheap search hints first. Still verify type, year and aliases on the page.
+        for item in sorted(results[:8], key=priority):
+            if item["url"] in visited:
+                continue
+            visited.add(item["url"])
             try:
                 rezka = HdRezkaApi(item["url"])
                 if not rezka.ok or rezka.type != (TVSeries if serial else Movie):
                     continue
-                if year and extract_year(rezka, item) != year:
-                    continue
+                if year:
+                    reported = extract_year(rezka, item)
+                    # Some series list the pilot production year instead of the premiere.
+                    path = urlsplit(item["url"]).path
+                    premiere = serial and abs(reported - year) == 1 and re.search(
+                        rf"(?<!\d){year}(?!\d)", path
+                    )
+                    if reported != year and not premiere:
+                        continue
                 names = {
                     normalized_title_match(name)
                     for name in (rezka.names + rezka.origNames)
@@ -576,10 +471,68 @@ def load_title():
     return rezka
 
 
+_episode_locks = [threading.Lock() for _ in range(32)]
+
+
+def _episode_catalog(rezka):
+    # The upstream cached property loads every voice serially and loses the
+    # whole result on a single malformed response. Isolate each lookup.
+    with _episode_locks[hash(rezka.url) % len(_episode_locks)]:
+        cached = rezka.__dict__.get("seriesInfo")
+        if cached and time.monotonic() < getattr(rezka, "_episodes_until", float("inf")):
+            return cached
+        voices = {key: value for key, value in rezka.translators.items()
+                  if not value.get("premium")}
+
+        def read_voice(key):
+            client = copy.copy(rezka)
+            client.__dict__.pop("seriesInfo", None)
+            client.__dict__["translators"] = {key: voices[key]}
+            return client.seriesInfo.get(key)
+
+        found = {}
+        failed = False
+        keys = list(voices)
+        deadline = time.monotonic() + 9
+        for offset in range(0, len(keys), 2):
+            if time.monotonic() >= deadline:
+                failed = True
+                break
+            jobs = {_submit(read_voice, key): key for key in keys[offset:offset+2]}
+            try:
+                for job in as_completed(jobs, timeout=max(0, deadline - time.monotonic())):
+                    if job.exception():
+                        failed = True
+                        continue
+                    data = job.result()
+                    if data and data.get("episodes"):
+                        found[jobs[job]] = data
+            except TimeoutError:
+                failed = True
+                break
+        if not found and keys and failed and time.monotonic() + 1 < deadline:
+            time.sleep(1)
+            try:
+                entry = read_voice(keys[0])
+                if entry:
+                    found[keys[0]] = entry
+            except requests.RequestException:
+                pass
+        if not found:
+            if cached:
+                return cached
+            raise HTTPException(502 if failed else 404, "Не удалось получить серии")
+        ordered = {key: found[key] for key in keys if key in found}
+        rezka.__dict__["seriesInfo"] = ordered
+        rezka.__dict__.pop("episodesInfo", None)
+        rezka._episodes_until = time.monotonic() + (90 if failed else 1800)
+        return ordered
+
+
 def catalog(rezka):
     seasons = {}
     translations = {}
-    for translator_id, info in rezka.seriesInfo.items():
+    for translator_id, info in _episode_catalog(rezka).items():
         name = str(info.get("translator_name") or translator_id)
         translations[str(translator_id)] = name
         for season, episodes in info.get("episodes", {}).items():
@@ -589,11 +542,11 @@ def catalog(rezka):
             for episode in episodes:
                 episode_number = int(episode)
                 if episode_number > 0:
-                    seasons.setdefault(season_number, set()).add(episode_number)
+                    seasons.setdefault(season_number, {}).setdefault(episode_number, []).append(str(translator_id))
     return {
         "title": rezka.name,
         "seasons": [
-            {"number": season, "episodes": sorted(episodes)}
+            {"number": season, "episodes": sorted(episodes), "voices": episodes}
             for season, episodes in sorted(seasons.items())
         ],
         "translations": [
@@ -611,14 +564,16 @@ def title_payload(rezka):
         "title": rezka.name,
         "translations": [
             {"id": str(key), "name": value["name"]}
-            for key, value in rezka.translators.items()
+            for key, value in rezka.translators.items() if not value.get("premium")
         ],
         "seasons": [],
     }
 
 
 @app.get("/api/title")
+@_singleflight
 def title_info(
+    request: Request,
     title: str = Query(min_length=1, max_length=150),
     original: str = Query(default="", max_length=150),
     year: int = Query(default=0, ge=0, le=2100),
@@ -641,9 +596,10 @@ def title_stream(
     year: int = Query(default=0, ge=0, le=2100),
     serial: bool = False,
     season: int = Query(default=0, ge=0, le=50),
-    episode: int = Query(default=0, ge=0, le=100),
+    episode: int = Query(default=0, ge=0, le=10000),
     translation: str = Query(default="", max_length=30),
     fast: bool = False,
+    refresh: bool = False,
 ):
     try:
         auto_mode = fast or translation in ("", "auto")
@@ -656,12 +612,12 @@ def title_stream(
             serial,
             season,
             episode,
-            "auto" if auto_mode else req_translation,
+            (auto_mode, req_translation),
         )
         now = time.monotonic()
         with _stream_cache_lock:
             cached_stream = _stream_cache.get(stream_key)
-            if cached_stream and now - cached_stream[1] < _STREAM_CACHE_TTL:
+            if cached_stream and now - cached_stream[1] < _STREAM_CACHE_TTL and not refresh:
                 cached_payload = cached_stream[0]
                 if not proxy_video_enabled():
                     return cached_payload
@@ -681,18 +637,22 @@ def title_stream(
             return payload
 
         rezka = find_title(title, original, year, serial)
+        # A restriction replaces the entire movie player, independent of voice.
+        if not serial and movie_restricted(rezka):
+            raise HTTPException(404, "Видео пока недоступно")
         info = title_payload(rezka)
-        if req_translation and req_translation not in {t["id"] for t in info["translations"]}:
-            raise HTTPException(400, "Неизвестная озвучка")
+        available = [t["id"] for t in info["translations"]]
         if serial:
             selected = next((s for s in info["seasons"] if s["number"] == season), None)
             if not selected or episode not in selected["episodes"]:
                 raise HTTPException(404, "Серия не найдена")
-
-        candidates = [req_translation] if req_translation else []
-        for t in info["translations"]:
-            if t["id"] not in candidates:
-                candidates.append(t["id"])
+            available = selected.get("voices", {}).get(episode, available)
+        if not available:
+            raise HTTPException(404, "Видео пока нет")
+        if req_translation not in available:
+            req_translation = ""
+            auto_mode = True
+        candidates = list(available)
 
         def try_candidate(cand):
             started = time.monotonic()
@@ -730,68 +690,79 @@ def title_stream(
 
         # Race top EWMA-ranked candidates concurrently when auto/fast mode is requested.
         # Immediately return the fastest healthy mirror and hydrate backup mirrors in background.
-        if auto_mode and len(candidates) > 1:
-            race = _rank_candidates(candidates)[:5]
-            futures = [_submit(try_candidate, c) for c in race]
+        if auto_mode:
+            ranked = _rank_candidates(candidates)
+            if refresh and cached_stream:
+                old_voice = cached_stream[0].get("translation")
+                ranked.sort(key=lambda c: c == old_voice)
+                req_translation = ""
+            if req_translation:
+                ranked = [req_translation] + [c for c in ranked if c != req_translation]
+            race = ranked[:3]
+            end = time.monotonic() + 14
             last_error = None
-            try:
-                for fut in as_completed(futures, timeout=14):
-                    try:
-                        winner = fut.result()
-                    except Exception as exc:
-                        last_error = exc
-                        continue
-                    save_stream_cache(winner)
+            winner = None
+            for attempt in range(2):
+                if attempt:
+                    if time.monotonic() + 1.2 >= end:
+                        break
+                    alternatives = [c for c in candidates if c not in race]
+                    if not alternatives and isinstance(last_error, FetchFailed):
+                        break
+                    time.sleep(1.1)
+                    race = (alternatives or race)[:2]
+                futures = [_submit(try_candidate, c) for c in race]
+                try:
+                    for fut in as_completed(futures, timeout=max(0, end - time.monotonic())):
+                        try:
+                            winner = fut.result()
+                        except Exception as exc:
+                            last_error = exc
+                            continue
+                        if req_translation and race[0] == req_translation and fut is not futures[0]:
+                            try:
+                                winner = futures[0].result(timeout=min(.65, max(0, end - time.monotonic())))
+                                fut = futures[0]
+                            except Exception:
+                                pass  # Keep the working alternative.
+                        break
+                except TimeoutError as exc:
+                    raise HTTPException(504, "Источник не ответил") from exc
+                if winner:
                     break
-                else:
-                    raise last_error or HTTPException(404, "Видео пока нет")
-            except TimeoutError as exc:
-                raise HTTPException(504, "Источник не ответил") from exc
+            if not winner:
+                raise last_error or HTTPException(404, "Видео пока нет")
+            save_stream_cache(winner)
 
             others = [job for job in futures if job is not fut]
             deadline = time.monotonic() + 6
 
             def publish(ready):
-                ordered = sorted(ready.values(), key=lambda row: row["latencyMs"])
+                ordered = sorted(ready.values(), key=lambda row: (
+                    row["streamUrl"] != winner["streamUrl"], row["latencyMs"]
+                ))
                 mirrors = [row["mirrors"][0] for row in ordered]
                 # Keep the entire quality ladder from the selected translation.
                 save_stream_cache({**ordered[0], "mirrors": mirrors,
                                    "translation": mirrors[0].get("translation")})
 
-            def hydrate_mirrors():
-                ready = {winner["streamUrl"]: winner}
-                try:
-                    for job in as_completed(others, timeout=max(0, deadline - time.monotonic())):
-                        if job.cancelled() or job.exception():
-                            continue
-                        result = job.result()
-                        ready.setdefault(result["streamUrl"], result)
-                        publish(ready)
-                except TimeoutError:
+            # Publish completed backups without occupying a worker waiting for slow peers.
+            ready = {winner["streamUrl"]: winner}
+            ready_lock = threading.Lock()
+
+            def hydrate(job):
+                if job.cancelled() or job.exception() or time.monotonic() > deadline:
+                    return
+                result = job.result()
+                with ready_lock:
+                    ready.setdefault(result["streamUrl"], result)
                     publish(ready)
 
-            try:
-                _submit(hydrate_mirrors)
-            except HTTPException:
-                logging.warning("Mirror hydration skipped: stream queue full")
+            for job in others:
+                job.add_done_callback(hydrate)
             return winner
 
-        # Respect the viewer’s explicit translation for movies and series.
-        if req_translation and not auto_mode:
-            return save_stream_cache(try_candidate(req_translation))
-
-        last_error = None
-        for candidate in candidates[:5]:
-            try:
-                return save_stream_cache(try_candidate(candidate))
-            except (FetchFailed, HTTPException) as exc:
-                last_error = exc
-                continue
-        if isinstance(last_error, HTTPException):
-            raise last_error
-        if isinstance(last_error, FetchFailed):
-            raise last_error
-        raise HTTPException(404, "Полное видео не найдено")
+        return save_stream_cache(try_candidate(req_translation))
     except FetchFailed as exc:
         raise HTTPException(404, "Видео пока нет") from exc
     except HTTPException:
@@ -872,7 +843,13 @@ def stream_payload(item, serial=False, request=None):
         raise HTTPException(404, "Прямой поток недоступен")
     minimum = 15 * 60 if serial else 20 * 60
     use_proxy = proxy_video_enabled()
-    for choice in reversed(choices):
+    # Start with a moderate bitrate, keeping other resolutions for unavailable files.
+    def quality_order(choice):
+        match = re.search(r"\d+", choice["quality"])
+        return {720: 0, 480: 1, 1080: 2, 360: 3}.get(int(match[0]) if match else 0, 4)
+
+    failed_probe = False
+    for choice in sorted(choices, key=quality_order):
         try:
             seconds, resolved_url = video_duration(choice["url"])
             if seconds >= minimum:
@@ -886,7 +863,9 @@ def stream_payload(item, serial=False, request=None):
                     "duration": round(seconds),
                 }
         except (requests.RequestException, ValueError):
-            continue
+            failed_probe = True
+    if failed_probe:
+        raise HTTPException(502, "Не удалось проверить видео")
     raise HTTPException(404, "Полное видео не найдено")
 
 
@@ -913,6 +892,11 @@ async def proxy_video(token: str, request: Request):
     if request.method == "HEAD":
         upstream_headers["Range"] = "bytes=0-0"
     elif range_header:
+        # Bound open-ended read-ahead without changing explicit seeks or suffix ranges.
+        open_range = re.fullmatch(r"bytes=(\d{1,18})-", range_header)
+        if open_range:
+            start = int(open_range[1])
+            range_header = f"bytes={start}-{start + 4 * 1024 * 1024 - 1}"
         upstream_headers["Range"] = range_header
 
     client = get_video_client()

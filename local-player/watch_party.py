@@ -162,7 +162,7 @@ class FilmRef(BaseModel):
     year: int = Field(default=0, ge=0, le=2100)
     serial: bool = False
     season: int = Field(default=0, ge=0, le=50)
-    episode: int = Field(default=0, ge=0, le=200)
+    episode: int = Field(default=0, ge=0, le=10000)
     translation: str = Field(default="", max_length=32)
 
 
