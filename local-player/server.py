@@ -17,7 +17,7 @@ from urllib.parse import urlsplit
 import httpx
 
 from fastapi import FastAPI, HTTPException, Query, Request
-from fastapi.responses import Response, StreamingResponse
+from fastapi.responses import FileResponse, Response, StreamingResponse
 from starlette.background import BackgroundTask
 from fastapi.middleware.cors import CORSMiddleware
 from HdRezkaApi import HdRezkaApi
@@ -141,6 +141,19 @@ def resolve_with_fallback(host, port, *args, **kwargs):
 socket.getaddrinfo = resolve_with_fallback
 
 app = FastAPI(title="WCinema local player")
+
+
+@app.get("/api/open-films/{film_id}.mp4")
+def open_film(film_id: str):
+    if film_id not in {"m10378", "m45745", "m9761"}:
+        raise HTTPException(404)
+    root = os.getenv("WC_OPEN_FILMS", "/opt/wcinema/open-films/media")
+    path = os.path.join(root, film_id + ".mp4")
+    if not os.path.isfile(path):
+        raise HTTPException(404)
+    return FileResponse(path, media_type="video/mp4")
+
+
 try:
     from auth_api import router as auth_router
     app.include_router(auth_router)

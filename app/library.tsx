@@ -231,6 +231,10 @@ export function CommunityScore({
   );
 }
 const archive = "https://archive.org/download/";
+const officialShows: Record<string, [string, string]> = {
+  t2190: ["Paramount+", "https://www.paramountplus.com/shows/south-park/"],
+  t1434: ["FOX", "https://www.fox.com/detail/series/SER000854XOPZ/family-guy"],
+};
 export const sources: Record<string, [string, string, string]> = {
   m10378: [
     "BigBuckBunny_328/BigBuckBunny_512kb.mp4",
@@ -303,6 +307,7 @@ export function CatalogPlayer({
   const [translation, setTranslation] = useState("");
   const [stream, setStream] = useState("");
   const [error, setError] = useState("");
+  const official = officialShows[film[0]];
   const [unavailable, setUnavailable] = useState(false);
   const [busy, setBusy] = useState(false);
   const backup = useRef<{
@@ -728,6 +733,14 @@ export function CatalogPlayer({
               </button>
             </p>
           )}
+          {(error || unavailable) && official && (
+            <p>
+              <a href={official[1]} target="_blank" rel="noopener noreferrer">
+                {en ? "Open on " : "Открыть на "}{official[0]} ↗
+              </a>{" "}
+              <small>{en ? "Availability varies by region and subscription." : "Доступ зависит от региона и подписки."}</small>
+            </p>
+          )}
         </>
       )}
     </div>
@@ -800,6 +813,7 @@ export function Player({
   requested?: Watch;
 }) {
   const [src, title, by] = sources[film[0]];
+  const [useArchive, setUseArchive] = useState(false);
   const id = profile + "-play-" + film[0];
   const [playing, start] = useState(!!requested),
     [error, fail] = useState(false);
@@ -821,7 +835,7 @@ export function Player({
           autoPlay
           preload="auto"
           poster={art(film, true)}
-          src={archive + src}
+          src={useArchive ? archive + src : playerApi + "/api/open-films/" + film[0] + ".mp4"}
           resumeKey={id}
           onPosition={(position, duration, done) => {
             recordWatch(profile, {
@@ -841,6 +855,10 @@ export function Player({
             start(false);
           }}
           onError={() => {
+            if (!useArchive) {
+              setUseArchive(true);
+              return;
+            }
             fail(true);
             start(false);
           }}
@@ -850,6 +868,7 @@ export function Player({
           className="primary"
           onClick={() => {
             fail(false);
+            setUseArchive(false);
             start(true);
           }}
         >
@@ -876,7 +895,8 @@ export function Player({
         <a
           target="_blank"
           rel="noreferrer"
-          href={"https://archive.org/details/" + src.split("/")[0]}
+          href={film[0] === "m9761" ? "https://orange.blender.org/" :
+            film[0] === "m10378" ? "https://peach.blender.org/about/" : "https://durian.blender.org/sharing/"}
         >
           {title}
         </a>{" "}
@@ -884,13 +904,11 @@ export function Player({
         <a
           target="_blank"
           rel="noreferrer"
-          href={
-            "https://creativecommons.org/licenses/by/3.0/" +
-            (film[0] === "m45745" ? "" : "us/")
-          }
+          href={film[0] === "m9761" ? "https://orange.blender.org/page/2/" : "https://creativecommons.org/licenses/by/3.0/"}
         >
-          CC BY 3.0
+          {film[0] === "m9761" ? "CC BY" : "CC BY 3.0"}
         </a>
+        {useArchive ? null : en ? " · MP4, audio converted to stereo AAC" : " · MP4, звук преобразован в стерео AAC"}
       </small>
     </div>
   );
