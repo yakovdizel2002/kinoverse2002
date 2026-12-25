@@ -1,0 +1,16 @@
+[Unit]
+Description=WCinema TorrServer
+After=network-online.target
+[Service]
+User=wcinema-torrent
+Group=wcinema-torrent
+ExecStart=/opt/wcinema-torrserver/TorrServer --ip 127.0.0.1 --port 8090 --path /var/lib/wcinema-torrserver
+Restart=on-failure
+MemoryMax=600M
+NoNewPrivileges=true
+ProtectSystem=strict
+ProtectHome=true
+ReadWritePaths=/var/lib/wcinema-torrserver
+PrivateTmp=true
+[Install]
+WantedBy=multi-user.target

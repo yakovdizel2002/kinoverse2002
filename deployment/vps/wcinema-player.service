@@ -1,0 +1,18 @@
+[Unit]
+Description=WCinema player API
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+WorkingDirectory=/opt/wcinema-player
+Environment=REZKA_ORIGIN=https://hdrezka.me/
+Environment=REZKA_SOPRANOS_URL=https://hdrezka.me/series/crime/1888-klan-soprano-1999-latest.html
+ExecStart=/opt/wcinema-player/venv/bin/uvicorn server:app --host 127.0.0.1 --port 8000
+Restart=on-failure
+RestartSec=5
+User=www-data
+Group=www-data
+
+[Install]
+WantedBy=multi-user.target

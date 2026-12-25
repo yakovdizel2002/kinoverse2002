@@ -53,11 +53,11 @@ try {
   await watch();
   await expectSource("/torrent-test/sintel.mp4");
   assert.equal(await video.count(),1);
-  await page.evaluate(()=>window.mount("m24428"));
+  await page.evaluate(()=>window.mount("m140607"));
   await watch();
   await expectSource("/sample.mp4");
   assert.deepEqual(calls,["title","stream","title","stream"]);
-  assert.equal(await page.locator(".catalogControls select").count(),0);
+  assert.equal(await page.locator(".catalogControls select").count(),1);
   console.log("VPS, Archive, catalog, mirror, position, manual selection and title isolation passed");
 } finally { await browser.close(); }
 

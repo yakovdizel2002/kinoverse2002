@@ -1,0 +1,16 @@
+[Unit]
+Description=WCinema Next.js
+After=network-online.target
+
+[Service]
+User=wcinema
+WorkingDirectory=/opt/wcinema/current
+Environment=NODE_ENV=production
+ExecStart=/opt/wcinema/node/bin/node node_modules/next/dist/bin/next start -H 127.0.0.1 -p 3000
+NoNewPrivileges=true
+PrivateTmp=true
+Restart=on-failure
+RestartSec=3
+
+[Install]
+WantedBy=multi-user.target

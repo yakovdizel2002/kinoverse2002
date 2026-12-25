@@ -310,31 +310,33 @@ export type Film = readonly [
   string?,
   string?,
 ];
-export const art = (f: Film, wide = false) =>
-  f[10]
-    ? "https://image.tmdb.org/t/p/" +
-      (wide ? "w1280" : "w500") +
-      (wide && f[11] ? f[11] : f[10])
+export const art = (f: Film, wide = false) => {
+  const path = wide ? f[11] || f[10] : f[10];
+  if (path && /^https?:\/\//.test(path)) return path;
+  return path
+    ? "https://image.tmdb.org/t/p/" + (wide ? "w1280" : "w500") + path
     : "https://images.metahub.space/" +
-      (wide ? "background/medium" : "poster/small") +
-      "/tt" +
-      f[0] +
-      "/img";
+        (wide ? "background/medium" : "poster/small") +
+        "/tt" +
+        f[0] +
+        "/img";
+};
 export const portrait = (path: string) =>
   "https://image.tmdb.org/t/p/w185" + path;
 export function artwork(f: Film, wide = false) {
-  const path = wide ? f[11] : f[10];
+  const path = (wide ? f[11] || f[10] : f[10])?.replace(/^https?:\/\/[^/]+/, "");
+  const remote = /^https?:\/\//.test(wide ? f[11] || f[10] || "" : f[10] || "");
   const sizes = wide ? [300, 780, 1280] : [185, 342, 500];
   return {
     src: art(f, wide),
     decoding: "async" as const,
     loading: wide ? ("eager" as const) : ("lazy" as const),
-    srcSet: path
+    srcSet: path && !remote
       ? sizes
           .map((w) => "https://image.tmdb.org/t/p/w" + w + path + " " + w + "w")
           .join(", ")
       : undefined,
-    sizes: path
+    sizes: path && !remote
       ? wide
         ? "100vw"
         : "(max-width: 600px) 40vw, 210px"

@@ -1,5 +1,5 @@
 import { recordWatch, readWatch, clock, part, type Watch } from "./history";
-import { sources, directMirrors, isSeries, episodeVoices, playbackRequest, getPlaybackCatalog, playerApi, type CatalogData } from "./playbackCatalog";
+import { sources, directMirrors, directStreamSources, liveDirectSources, resolveDirectEpisode, resolveSeasonvarSeason, resolveDirectPlaylist, raceDirectPlaylists, isSeries, episodeVoices, playbackRequest, getPlaybackCatalog, playerApi, type CatalogData, type DirectSeason, type StreamSource } from "./playbackCatalog";
 import CinemaPlayer from "./CinemaPlayer";
 import { reportStart } from "./viewingFeed";
 import { useEffect, useMemo, useState, useRef } from "react";
@@ -248,7 +248,6 @@ export function CommunityScore({
 export { sources } from "./playbackCatalog";
 const officialShows: Record<string, [string, string]> = {
   t2190: ["Paramount+", "https://www.paramountplus.com/shows/south-park/"],
-  t1434: ["FOX", "https://www.fox.com/detail/series/SER000854XOPZ/family-guy"],
 };
 const rutubeSources: Record<string, readonly string[]> = playback;
 
@@ -299,9 +298,31 @@ export function CatalogPlayer({
     return map;
   }, [watchRows]);
   const [data, setData] = useState<CatalogData | null>(null);
-  const direct = useMemo(() => directMirrors(film[0]), [film[0]]);
+  const direct = useMemo<StreamSource[]>(() => [...directStreamSources(film[0]), ...liveDirectSources(film), ...directMirrors(film[0])], [film]);
   const [sourceIndex, setSourceIndex] = useState(0);
   const positionRef = useRef(0);
+  const directSeasons = useRef<DirectSeason[] | null>(null);
+  const directMeta = useRef<string | undefined>(undefined);
+  const failedDirect = useRef<Set<number>>(new Set());
+  const reportedFailure = useRef(false);
+  function reportPlaybackFailure(reason: string) {
+    if (reportedFailure.current || typeof window === "undefined") return;
+    reportedFailure.current = true;
+    const payload = JSON.stringify({
+      id: film[0],
+      title: film[1],
+      original: film[8] || "",
+      year: String(film[2] || ""),
+      serial: serialHint,
+      reason,
+    });
+    void fetch("/api/playback-error", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: payload,
+      keepalive: true,
+    }).catch(() => {});
+  }
   const videoRef = useRef<HTMLVideoElement | null>(null);
   const reported = useRef("");
   const [active, setActive] = useState(false);
@@ -309,6 +330,11 @@ export function CatalogPlayer({
   const [episode, setEpisode] = useState(0);
   const [translation, setTranslation] = useState("");
   const [stream, setStream] = useState("");
+  const activeStream = useRef("");
+  function updateStream(url: string) {
+    activeStream.current = url;
+    setStream(url);
+  }
   const [error, setError] = useState("");
   const credit = sources[film[0]];
   const official = officialShows[film[0]];
@@ -334,9 +360,13 @@ export function CatalogPlayer({
     const controller = activeRequest.current;
     if (switching.current || !controller || controller.signal.aborted) return;
     if (sourceIndex < direct.length) {
-      if (video.getAttribute('src') !== direct[sourceIndex].url) return;
+      const guard = direct[sourceIndex].resolver
+        ? activeStream.current !== stream
+        : video.getAttribute("src") !== direct[sourceIndex].url;
+      if (guard) return;
       positionRef.current = video.currentTime || positionRef.current;
-      void activatePlayer(sourceIndex + 1);
+      failedDirect.current.add(sourceIndex);
+      void activatePlayer(-1);
       return;
     }
     if (state) {
@@ -378,7 +408,7 @@ export function CatalogPlayer({
             setVoiceNotice(en ? "Audio track changed" : "Озвучка изменена");
             setTranslation(next.translation);
           }
-          setStream(next.url);
+          updateStream(next.url);
           return;
         }
       } catch {
@@ -389,7 +419,8 @@ export function CatalogPlayer({
     }
     if (!controller.signal.aborted) {
       if (!video.error && state && video.currentTime > state.position + .1) return;
-      setStream("");
+      updateStream("");
+      reportPlaybackFailure("video_playback_failed");
       setError(en ? "Could not load video" : "Не удалось загрузить видео");
     }
   }
@@ -410,15 +441,7 @@ export function CatalogPlayer({
 
   const lookup = params.toString();
   useEffect(() => {
-    if (requested) {
-      void activatePlayer();
-      return;
-    }
-    if (direct.length) return;
-    const controller = new AbortController();
-    // Speculative failure is retried on click, never shown on an unopened player.
-    void getPlaybackCatalog(lookup, controller.signal).catch(() => {});
-    return () => controller.abort();
+    if (requested) void activatePlayer();
   }, [lookup, requested]);
 
   function selectEpisode(
@@ -429,10 +452,74 @@ export function CatalogPlayer({
   ) {
     setSeason(nextSeason);
     setEpisode(nextEpisode);
+    if (sourceIndex < direct.length && directSeasons.current) {
+      const seasonEntry = directSeasons.current.find(item => item.season === nextSeason);
+      const url = seasonEntry?.episodes.find(item => item.episode === nextEpisode)?.url;
+      const source = direct[sourceIndex];
+      const meta = directMeta.current;
+      if (url || ((source.resolver === "hdrezka" || source.resolver === "kodik") && meta) || (source.resolver === "seasonvar" && seasonEntry?.page)) {
+        positionRef.current = 0;
+        setTranslation("");
+        void playDirectEpisode(source, meta, url, nextSeason, nextEpisode, seasonEntry?.page);
+        return;
+      }
+    }
     const available = episodeVoices(info, nextSeason, nextEpisode);
     const preferred = available.some(t => t.id === nextTranslation) ? nextTranslation : "";
     setTranslation(preferred || available[0]?.id || "");
     void play(info, nextSeason, nextEpisode, preferred);
+  }
+
+  async function playDirectEpisode(
+    source: StreamSource,
+    meta: string | undefined,
+    url: string | undefined,
+    nextSeason: number,
+    nextEpisode: number,
+    seasonPage?: string,
+  ) {
+    activeRequest.current?.abort();
+    const controller = new AbortController();
+    activeRequest.current = controller;
+    setError("");
+    setUnavailable(false);
+    setBusy(!url);
+    if (!url) updateStream("");
+    try {
+      let resolved = url;
+      if (!resolved && source.resolver === "seasonvar" && seasonPage) {
+        const loaded = await resolveSeasonvarSeason(seasonPage, controller.signal);
+        if (controller.signal.aborted) return;
+        if (directSeasons.current) {
+          directSeasons.current = directSeasons.current.map(s =>
+            s.season === nextSeason ? { ...s, episodes: loaded } : s,
+          );
+          setData({
+            kind: "series",
+            seasons: directSeasons.current.map(item => ({
+              number: item.season,
+              episodes: item.episodes.map(e => e.episode),
+            })),
+            translations: [],
+          });
+        }
+        const picked = loaded.find(e => e.episode === nextEpisode) || loaded[0];
+        if (picked) setEpisode(picked.episode);
+        resolved = picked?.url;
+      }
+      if (!resolved) {
+        resolved = await resolveDirectEpisode(
+          source, meta || "", nextSeason, nextEpisode, controller.signal,
+        );
+      }
+      if (!controller.signal.aborted && resolved) updateStream(resolved);
+    } catch {
+      if (!controller.signal.aborted) {
+        setError(en ? "Could not load video" : "Не удалось загрузить видео");
+      }
+    } finally {
+      if (!controller.signal.aborted) setBusy(false);
+    }
   }
 
   async function play(
@@ -452,7 +539,7 @@ export function CatalogPlayer({
     setBusy(true);
     setError("");
     setUnavailable(false);
-    if (!changeVoice) setStream("");
+    if (!changeVoice) updateStream("");
     try {
       const query = new URLSearchParams(params);
       query.set("serial", String(info.kind === "series"));
@@ -463,6 +550,7 @@ export function CatalogPlayer({
       const response = await playbackRequest(playerApi + "/api/stream?" + query, signal);
       if (response.status === 404) {
         if (changeVoice) throw Error();
+        reportPlaybackFailure("stream_404");
         setUnavailable(true);
         return;
       }
@@ -488,7 +576,7 @@ export function CatalogPlayer({
         position: 0,
         refreshed: false,
       };
-      setStream(url);
+      updateStream(url);
     } catch {
       if (controller.signal.aborted) return;
       if (changeVoice) {
@@ -501,13 +589,16 @@ export function CatalogPlayer({
     }
   }
 
-  async function activatePlayer(index = 0) {
-    setSourceIndex(index);
+  async function activatePlayer(index = -1) {
+    const raceMode = index < 0;
+    if (!raceMode) setSourceIndex(index);
     switching.current = false;
     backup.current = null;
+    directSeasons.current = null;
+    directMeta.current = undefined;
     setData(null);
     setTranslation("");
-    setStream("");
+    updateStream("");
     setSeason(0);
     setEpisode(0);
     setActive(true);
@@ -519,13 +610,83 @@ export function CatalogPlayer({
     setError("");
     setUnavailable(false);
     try {
-      if (direct[index]) {
-        setStream(direct[index].url);
+      const hasUntriedDirect = raceMode
+        ? direct.some((_, i) => !failedDirect.current.has(i))
+        : Boolean(direct[index]);
+      if (hasUntriedDirect) {
+        try {
+          let chosenIndex = index;
+          let chosenSource = direct[index];
+          let playlist;
+          if (raceMode) {
+            const winner = await raceDirectPlaylists(direct, failedDirect.current, signal);
+            chosenIndex = winner.index;
+            chosenSource = winner.source;
+            playlist = winner.playlist;
+            if (controller.signal.aborted) return;
+            setSourceIndex(chosenIndex);
+          } else {
+            playlist = await resolveDirectPlaylist(
+              direct[index],
+              AbortSignal.any([signal, AbortSignal.timeout(20000)]),
+            );
+            if (controller.signal.aborted) return;
+          }
+          const seasons = playlist.seasons?.length ? playlist.seasons : null;
+          directSeasons.current = seasons;
+          directMeta.current = playlist.meta;
+          let url = playlist.url;
+          if (seasons && seasons.length) {
+            const saved = previous && seasons.some(s => s.season === previous.season && s.episodes.some(e => e.episode === previous.episode))
+              ? previous
+              : undefined;
+            let first = seasons[0];
+            let firstEpisode = first.episodes[0];
+            if (saved) {
+              first = seasons.find(s => s.season === saved.season) || first;
+              firstEpisode = first.episodes.find(e => e.episode === saved.episode) || firstEpisode;
+            }
+            setData({
+              kind: "series",
+              seasons: seasons.map(item => ({
+                number: item.season,
+                episodes: item.episodes.map(e => e.episode),
+              })),
+              translations: [],
+            });
+            setSeason(first.season);
+            setEpisode(firstEpisode.episode);
+            if (firstEpisode.url) {
+              url = firstEpisode.url;
+            } else if (playlist.meta && (chosenSource.resolver === "hdrezka" || chosenSource.resolver === "kodik")) {
+              url = await resolveDirectEpisode(
+                chosenSource, playlist.meta, first.season, firstEpisode.episode, signal,
+              );
+            }
+          }
+          if (!signal.aborted) updateStream(url);
+        } catch (resolveError) {
+          if (controller.signal.aborted) return;
+          if (!raceMode) {
+            failedDirect.current.add(index);
+            if (direct.some((_, i) => !failedDirect.current.has(i))) {
+              void activatePlayer(-1);
+              return;
+            }
+          }
+          // All direct sources failed in the race: fall back to Catalog API.
+          setSourceIndex(direct.length);
+          void activatePlayer(direct.length);
+          return;
+        }
         return;
       }
+      if (raceMode) setSourceIndex(direct.length);
+      directSeasons.current = null;
       const info = await getPlaybackCatalog(lookup, signal);
       if (controller.signal.aborted) return;
       if (!info) {
+        reportPlaybackFailure("catalog_not_found");
         setUnavailable(true);
         return;
       }
@@ -561,6 +722,7 @@ export function CatalogPlayer({
       await play(info, sn, ep, saved?.id || "");
     } catch {
       if (controller.signal.aborted) return;
+      reportPlaybackFailure("all_sources_unavailable");
       setError(
         en
           ? "The video source is temporarily unavailable. Try again later."
@@ -574,7 +736,7 @@ export function CatalogPlayer({
   return (
     <div className="player catalogPlayer">
       {!active ? (
-        <button className="primary" onClick={() => void activatePlayer()}>
+        <button className="primary" onClick={() => { failedDirect.current.clear(); void activatePlayer(-1); }}>
           <Play size={17} />{" "}
           {previous && !previous.done
             ? (en ? "Resume" : "Продолжить") +
@@ -595,7 +757,7 @@ export function CatalogPlayer({
                   positionRef.current = videoRef.current?.currentTime || positionRef.current;
                   void activatePlayer(Number(event.target.value));
                 }}>
-                  {direct.map((item, index) => <option key={item.source} value={index}>{item.source}</option>)}
+                  {direct.map((item, index) => <option key={item.source} value={index}>{item.source}{item.quality ? " · " + item.quality : ""}</option>)}
                   <option value={direct.length}>{en ? "Catalog" : "Каталог"}</option>
                 </select>
               </label>
@@ -772,7 +934,15 @@ export function CatalogPlayer({
           {error && (
             <p role="alert">
               {error}{" "}
-              <button onClick={() => data ? play(data, season, episode, translation) : activatePlayer()}>
+              <button onClick={() => {
+                if (data && directSeasons.current) {
+                  selectEpisode(data, season, episode);
+                } else if (data) {
+                  void play(data, season, episode, translation);
+                } else {
+                  void activatePlayer();
+                }
+              }}>
                 {en ? "Retry" : "Повторить"}
               </button>
             </p>

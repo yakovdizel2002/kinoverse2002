@@ -524,12 +524,21 @@ class GuestReviewBody(BaseModel):
 
 
 @router.get("/reviews")
-async def get_guest_reviews(film: str = Query(default="", max_length=32)):
+async def get_guest_reviews(request: Request, film: str = Query(default="", max_length=32)):
+    from hashlib import sha256
+    from fastapi.responses import Response
+
     async with _guest_reviews_lock:
         rows = list(reversed(_guest_reviews))
     if film:
         rows = [r for r in rows if r.get("film") == film]
-    return {"reviews": rows[:50]}
+    body = json.dumps({"reviews": rows[:50]}, ensure_ascii=False).encode("utf-8")
+    etag = '"' + sha256(body).hexdigest() + '"'
+    headers = {"Cache-Control": "public, max-age=20", "ETag": etag}
+    validators = request.headers.get("if-none-match", "").split(",")
+    if any(value.strip().removeprefix("W/") in {"*", etag} for value in validators):
+        return Response(status_code=304, headers=headers)
+    return Response(body, media_type="application/json", headers=headers)
 
 
 @router.post("/reviews")

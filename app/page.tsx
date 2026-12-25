@@ -149,6 +149,10 @@ function UserScore({
   );
 }
 export default function App() {
+  const [navigationReady, setNavigationReady] = useState(false);
+  useEffect(() => {
+    setNavigationReady(true);
+  }, []);
   const [revision, refresh] = useState(0);
   const [tab, go] = useState(0),
     [slide, setSlide] = useState(0),
@@ -224,7 +228,13 @@ export default function App() {
   const [partyFilm, setPartyFilm] = useState<PartyFilm | null>(null);
   useEffect(() => {
     try {
-      const code = new URLSearchParams(window.location.search).get("party");
+      const qs = new URLSearchParams(window.location.search);
+      const filmId = qs.get("film");
+      if (filmId) {
+        const hit = films.find(f => f[0] === filmId);
+        if (hit) open(hit);
+      }
+      const code = qs.get("party");
       if (code) {
         setPartyCode(code.trim().toUpperCase());
         navigate(4);
@@ -608,6 +618,7 @@ export default function App() {
             <button
               key={i}
               className={tab === i ? "current" : ""}
+              disabled={!navigationReady}
               onClick={() => navigate(i)}
             >
               <Icon size={19} />

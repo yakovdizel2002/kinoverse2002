@@ -1,0 +1,35 @@
+wcinema.online {
+    root * /var/www/wcinema
+
+    handle /yandex_1a2a174c8b5923ba.html {
+        file_server
+    }
+
+    handle /12d042e47d7e02937cea85c1ace74519.txt {
+        file_server
+    }
+
+    handle_path /player-api/api/open-films/* {
+        root * /opt/wcinema/open-films/media
+        file_server
+    }
+
+    handle_path /player-api/* {
+        reverse_proxy 127.0.0.1:8000 {
+            flush_interval 50ms
+        }
+    }
+
+    handle {
+        encode zstd gzip
+        reverse_proxy 127.0.0.1:3000
+    }
+}
+
+31.77.145.216.sslip.io {
+    redir https://wcinema.online{uri} permanent
+}
+
+http://31.77.145.216 {
+    redir https://wcinema.online{uri} permanent
+}
