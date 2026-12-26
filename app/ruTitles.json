@@ -180,7 +180,8 @@
         10751
       ],
       "language": "ru",
-      "country": "SU"
+      "country": "SU",
+      "imdb": ""
     }
   },
   {
@@ -216,7 +217,8 @@
         10765
       ],
       "language": "ja",
-      "country": "JP"
+      "country": "JP",
+      "imdb": ""
     }
   },
   {
@@ -397,6 +399,184 @@
       ],
       "language": "ru",
       "country": "SU"
+    }
+  },
+  {
+    "ru": {
+      "imdb": "",
+      "id": "m12014",
+      "original": "Берегись автомобиля",
+      "rating": 0,
+      "poster": "/8KvYrF6oax8ZUIzi0z3mQmVPQUW.jpg",
+      "wide": "/8KvYrF6oax8ZUIzi0z3mQmVPQUW.jpg",
+      "language": "ru",
+      "country": "SU",
+      "title": "Берегись автомобиля",
+      "year": "1966",
+      "overview": "Скромный страховой агент и актер театра самодеятельности Юрий Деточкин оказывается непримиримым борцом за справедливость. Он угоняет машины взяточников, продаёт их, а вы…",
+      "genres": [
+        35,
+        80
+      ]
+    },
+    "en": {
+      "imdb": "",
+      "id": "m12014",
+      "original": "Берегись автомобиля",
+      "rating": 0,
+      "poster": "/8KvYrF6oax8ZUIzi0z3mQmVPQUW.jpg",
+      "wide": "/8KvYrF6oax8ZUIzi0z3mQmVPQUW.jpg",
+      "language": "ru",
+      "country": "SU",
+      "title": "Beware of the Car",
+      "overview": "A modest insurance agent and amateur stage actor moonlights as a vigilante who steals cars from crooked officials and returns them to their rightful owners.",
+      "year": "1966",
+      "genres": [
+        35,
+        80
+      ]
+    }
+  },
+  {
+    "ru": {
+      "imdb": "",
+      "id": "m25133",
+      "original": "Джентльмены удачи",
+      "rating": 0,
+      "poster": "/be2iIuvq58JDlaVyzHCRbc3Escq.jpg",
+      "wide": "/be2iIuvq58JDlaVyzHCRbc3Escq.jpg",
+      "language": "ru",
+      "country": "SU",
+      "title": "Джентльмены удачи",
+      "year": "1971",
+      "overview": "Заведующему детсадом Трошкину фатально не повезло: он оказался как две капли воды похож на бандита по кличке «Доцент», похитившего уникальный шлем Александра Македонског…",
+      "genres": [
+        35,
+        80
+      ]
+    },
+    "en": {
+      "imdb": "",
+      "id": "m25133",
+      "original": "Джентльмены удачи",
+      "rating": 0,
+      "poster": "/be2iIuvq58JDlaVyzHCRbc3Escq.jpg",
+      "wide": "/be2iIuvq58JDlaVyzHCRbc3Escq.jpg",
+      "language": "ru",
+      "country": "SU",
+      "title": "Gentlemen of Fortune",
+      "overview": "A kindergarten director who looks exactly like a jailed gangster is recruited by the police to pose as the criminal and recover a stolen ancient helmet.",
+      "year": "1971",
+      "genres": [
+        35,
+        80
+      ]
+    }
+  },
+  {
+    "ru": {
+      "imdb": "",
+      "id": "m53488",
+      "original": "Афоня",
+      "rating": 0,
+      "poster": "https://lordfilmx14.ink/api/dle-asset?p=%2Fuploads%2Fposts%2F2026-05%2F1777934999-340207419.webp",
+      "wide": "https://lordfilmx14.ink/api/dle-asset?p=%2Fuploads%2Fposts%2F2026-05%2F1777934999-340207419.webp",
+      "language": "ru",
+      "country": "SU",
+      "title": "Афоня",
+      "year": "1975",
+      "overview": "Слесарь-сантехник ЖЭКа Афанасий Борщев, которого жильцы запросто зовут Афоня, - человек открытой и доброй души. Живет он, правда, бездумно и легко, но, может быть, именн…",
+      "genres": [
+        35,
+        18
+      ]
+    },
+    "en": {
+      "imdb": "",
+      "id": "m53488",
+      "original": "Афоня",
+      "rating": 0,
+      "poster": "https://lordfilmx14.ink/api/dle-asset?p=%2Fuploads%2Fposts%2F2026-05%2F1777934999-340207419.webp",
+      "wide": "https://lordfilmx14.ink/api/dle-asset?p=%2Fuploads%2Fposts%2F2026-05%2F1777934999-340207419.webp",
+      "language": "ru",
+      "country": "SU",
+      "title": "Afonya",
+      "overview": "A kind-hearted but aimless plumber drifts through life in a Soviet city until a series of small events forces him to rethink where he is heading.",
+      "year": "1975",
+      "genres": [
+        35,
+        18
+      ]
+    }
+  },
+  {
+    "ru": {
+      "imdb": "",
+      "id": "m37392",
+      "original": "12 стульев",
+      "rating": 0,
+      "poster": "/5dXXVM9Ell8pqlfKhHPymc1j5Hy.jpg",
+      "wide": "/5dXXVM9Ell8pqlfKhHPymc1j5Hy.jpg",
+      "language": "ru",
+      "country": "SU",
+      "title": "12 стульев",
+      "year": "1971",
+      "overview": "Во время революции и последовавшего за ней краткого периода военного коммунизма многие прятали свои ценности как можно надежнее. И вот Ипполит Матвеевич Воробьянинов, бы…",
+      "genres": [
+        35,
+        12
+      ]
+    },
+    "en": {
+      "imdb": "",
+      "id": "m37392",
+      "original": "12 стульев",
+      "rating": 0,
+      "poster": "/5dXXVM9Ell8pqlfKhHPymc1j5Hy.jpg",
+      "wide": "/5dXXVM9Ell8pqlfKhHPymc1j5Hy.jpg",
+      "language": "ru",
+      "country": "SU",
+      "title": "The Twelve Chairs",
+      "overview": "A former nobleman and a smooth-talking con artist hunt through Soviet Russia for a set of dining chairs that hides a fortune in diamonds.",
+      "year": "1971",
+      "genres": [
+        35,
+        12
+      ]
+    }
+  },
+  {
+    "ru": {
+      "imdb": "",
+      "id": "t51674",
+      "original": "Праздники",
+      "rating": 0,
+      "poster": "https://cdn.svstat.net/oblojka/51674.jpg",
+      "wide": "https://cdn.svstat.net/oblojka/51674.jpg",
+      "language": "ru",
+      "country": "RU",
+      "title": "Праздники",
+      "year": "2026",
+      "overview": "Рождение сына у Юли стало поводом для особого семейного торжества  праздника каши, когда родные впервые собираются, чтобы полюбоваться новорожднным. Виктор Васильевич, с радостью принявший роль деда, буквально живт теперь дачными хлопотами: мастерит для внука игровую площадку, продумывает каждую мелочь, а заодно вс чаще заглядывает к младшей дочери, чтобы быть в курсе всех новостей. Вовик разрывается между работой и желанием быть рядом с сыном  и эта вынужденная дистанция гложет его изнутри. Лен",
+      "genres": [
+        35
+      ]
+    },
+    "en": {
+      "imdb": "",
+      "id": "t51674",
+      "original": "Праздники",
+      "rating": 0,
+      "poster": "https://cdn.svstat.net/oblojka/51674.jpg",
+      "wide": "https://cdn.svstat.net/oblojka/51674.jpg",
+      "language": "ru",
+      "country": "RU",
+      "title": "Prazdniki",
+      "overview": "A Russian family comedy series about a close-knit family gathering for traditional holidays and the small chaotic celebrations of everyday life.",
+      "year": "2026",
+      "genres": [
+        35
+      ]
     }
   }
 ]

@@ -1,3 +1,4 @@
+import ArtworkImage from "./ArtworkImage";
 import { useState } from "react";
 import { normalize, type Person } from "./library";
 import { portrait } from "./data";
@@ -36,7 +37,7 @@ export default function Directory({
       <div className="peopleGrid">
         {found.slice(0, limit).map((a) => (
           <button key={a[0]} onClick={() => pick(a)}>
-            <img alt="" loading="lazy" src={portrait(a[3])} decoding="async" />
+            <ArtworkImage variant="portrait" alt="" loading="lazy" src={a[3] ? portrait(a[3]) : undefined} decoding="async" />
             {a[en ? 2 : 1]}
           </button>
         ))}

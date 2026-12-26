@@ -1,4 +1,5 @@
 "use client";
+import ArtworkImage from "./ArtworkImage";
 
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
@@ -1015,7 +1016,7 @@ export function WatchPartyRoom({
               className="wpResultBtn"
               onClick={() => switchFilm(f)}
             >
-              <img {...artwork(f)} alt="" />
+              <ArtworkImage {...artwork(f)} alt="" />
               <span>
                 {f[1]}
                 <small>

@@ -1,3 +1,4 @@
+import aliases from "./aliases.json";
 export const types = [
   "Все",
   "Фильмы",
@@ -309,32 +310,45 @@ export type Film = readonly [
   string,
   string?,
   string?,
+  string?, // IMDb ID when supplied by the catalog
 ];
-export const art = (f: Film, wide = false) =>
-  f[10]
-    ? "https://image.tmdb.org/t/p/" +
-      (wide ? "w1280" : "w500") +
-      (wide && f[11] ? f[11] : f[10])
-    : "https://images.metahub.space/" +
-      (wide ? "background/medium" : "poster/small") +
-      "/tt" +
-      f[0] +
-      "/img";
+function metahubArtwork(f: Film, wide: boolean) {
+  const aliasesById: Readonly<Record<string, string>> = aliases;
+  const rawId = f[12] || aliasesById[f[0]] || f[0];
+  const imdb = /^(?:tt)?([0-9]{7,10})$/.exec(rawId)?.[1];
+  if (!imdb) return undefined;
+  const size = wide ? "background/medium" : "poster/small";
+  return `https://images.metahub.space/${size}/tt${imdb}/img`;
+}
+
+export const art = (f: Film, wide = false) => {
+  const path = wide ? f[11] || f[10] : f[10];
+  if (path && /^https?:\/\//.test(path)) {
+    return path.replace(/^https:\/\/image\.tmdb\.org\/t\/p\//, "/tmdb-art/");
+  }
+  return path
+    ? "/tmdb-art/" + (wide ? "w1280" : "w500") + path
+    : metahubArtwork(f, wide) || "";
+};
 export const portrait = (path: string) =>
-  "https://image.tmdb.org/t/p/w185" + path;
+  "/tmdb-art/w185" + path;
 export function artwork(f: Film, wide = false) {
-  const path = wide ? f[11] : f[10];
+  const path = (wide ? f[11] || f[10] : f[10])?.replace(/^https?:\/\/[^/]+/, "");
+  const remote = /^https?:\/\//.test(wide ? f[11] || f[10] || "" : f[10] || "");
   const sizes = wide ? [300, 780, 1280] : [185, 342, 500];
+  const src = art(f, wide);
+  const fallbackSrc = metahubArtwork(f, wide);
   return {
-    src: art(f, wide),
+    src,
+    fallbackSrc: fallbackSrc === src ? undefined : fallbackSrc,
     decoding: "async" as const,
     loading: wide ? ("eager" as const) : ("lazy" as const),
-    srcSet: path
+    srcSet: path && !remote
       ? sizes
-          .map((w) => "https://image.tmdb.org/t/p/w" + w + path + " " + w + "w")
+          .map((w) => "/tmdb-art/w" + w + path + " " + w + "w")
           .join(", ")
       : undefined,
-    sizes: path
+    sizes: path && !remote
       ? wide
         ? "100vw"
         : "(max-width: 600px) 40vw, 210px"

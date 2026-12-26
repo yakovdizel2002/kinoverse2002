@@ -24,6 +24,20 @@ class Stability(unittest.TestCase):
         source.soup.select_one("#player").append(source.soup.new_tag("div", id="cdnplayer"))
         self.assertFalse(server.movie_restricted(source))
 
+    def test_source_cooldown(self):
+        with patch.object(server.TimedRequests, "retry_at", 0), \
+             patch.object(server, "_session") as session, \
+             patch.object(server.time, "monotonic", side_effect=[10, 14, 15, 45]):
+            call = session.return_value.request
+            call.side_effect = [server.requests.Timeout(), "ok"]
+            for method in (server.TimedRequests.get, server.TimedRequests.post):
+                with self.assertRaises(server.HTTPException) as error:
+                    method("https://example.org")
+                self.assertEqual(error.exception.status_code, 503)
+                self.assertIn("Retry-After", error.exception.headers)
+            self.assertEqual(call.call_count, 1)
+            self.assertEqual(server.TimedRequests.get("https://example.org"), "ok")
+
     def test_title_lookup(self):
         class Title:
             ok = True

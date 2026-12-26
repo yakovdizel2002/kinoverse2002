@@ -1,4 +1,5 @@
 "use client";
+import ArtworkImage from "./ArtworkImage";
 import { pickRecommendations } from "./recommendations";
 import { followLink, episodeLinkTarget } from "./seriesFollow";
 import { queueFlags, useLibrarySync } from "./librarySync";
@@ -116,7 +117,7 @@ function ViewingCard({ film, en, open }: { film: Film; en: boolean; open: (f: Fi
   }, [film, en]);
   return (
     <button ref={ref} className="viewingCard" onClick={() => open(film)}>
-      <img {...artwork(film)} sizes="64px" alt="" />
+      <ArtworkImage {...artwork(film)} sizes="64px" alt="" />
       <span>
         <strong>{film[1]}</strong>
         <small>{[film[2], film[4]].filter(Boolean).join(" · ")}</small>
@@ -149,6 +150,10 @@ function UserScore({
   );
 }
 export default function App() {
+  const [navigationReady, setNavigationReady] = useState(false);
+  useEffect(() => {
+    setNavigationReady(true);
+  }, []);
   const [revision, refresh] = useState(0);
   const [tab, go] = useState(0),
     [slide, setSlide] = useState(0),
@@ -224,7 +229,13 @@ export default function App() {
   const [partyFilm, setPartyFilm] = useState<PartyFilm | null>(null);
   useEffect(() => {
     try {
-      const code = new URLSearchParams(window.location.search).get("party");
+      const qs = new URLSearchParams(window.location.search);
+      const filmId = qs.get("film");
+      if (filmId) {
+        const hit = films.find(f => f[0] === filmId);
+        if (hit) open(hit);
+      }
+      const code = qs.get("party");
       if (code) {
         setPartyCode(code.trim().toUpperCase());
         navigate(4);
@@ -354,7 +365,7 @@ export default function App() {
         {related.items.map(({ film, why }) => (
           <li key={film[0]}>
             <button type="button" className="relatedCard" onClick={() => open(film)}>
-              <img {...artwork(film)} alt="" />
+              <ArtworkImage {...artwork(film)} alt="" />
               <span><strong>{film[1]}</strong><small>{why}</small></span>
             </button>
           </li>
@@ -456,7 +467,7 @@ export default function App() {
       <article key={f[0]}>
         <button className="card" onClick={() => open(f)}>
           <div className="poster">
-            <img {...artwork(f)} alt="" />
+            <ArtworkImage {...artwork(f)} alt="" />
             <div className="scorePair">
               <Score film={f} />
               <UserScore film={f} scores={scores} />
@@ -546,20 +557,24 @@ export default function App() {
                   ? (matches.get(b[0]) ?? 70) - (matches.get(a[0]) ?? 70)
                   : 0,
           );
-  const autoFillRef = useRef<{ key: string; count: number }>({ key: "", count: 0 });
-  const autoFillKey = `${tab}:${mode}:${kind}:${genre}:${country}:${year}:${q}:${en}`;
+  const autoFillKey = JSON.stringify([tab, mode, kind, genre, country, year, q, en]);
+  const loadMoreRef = useRef<HTMLDivElement>(null);
+  const localMore = results.length > limit;
+  const autoStepRef = useRef("");
+  useEffect(() => { autoStepRef.current = ""; }, [autoFillKey]);
+  const autoStep = JSON.stringify([autoFillKey, limit, remote.page, results.length]);
   useEffect(() => {
-    if (tab !== 2 || mode !== 0) return;
-    if (autoFillRef.current.key !== autoFillKey) {
-      autoFillRef.current = { key: autoFillKey, count: 0 };
-    }
-    const isSparseKind = kind === 3 || kind === 4 || kind === 5;
-    if (!isSparseKind && !genre && !country && !year) return;
-    if (remote.pending || remote.error || !remote.more) return;
-    if (results.length >= 24 || autoFillRef.current.count >= 4) return;
-    autoFillRef.current.count += 1;
-    void remote.nextBatch(5);
-  }, [autoFillKey, tab, mode, kind, genre, country, year, results.length, remote.pending, remote.error, remote.more, remote.nextBatch]);
+    const target = loadMoreRef.current;
+    if (!target || (!localMore && (tab === 3 || remote.pending || remote.error || !remote.more))) return;
+    const observer = new IntersectionObserver(([entry]) => {
+      if (!entry?.isIntersecting || autoStepRef.current === autoStep) return;
+      autoStepRef.current = autoStep;
+      if (localMore) more(limit + 36);
+      else remote.next();
+    }, { rootMargin: "0px 0px 240px 0px" });
+    observer.observe(target);
+    return () => observer.disconnect();
+  }, [autoStep, localMore, limit, more, tab, remote.pending, remote.error, remote.more, remote.next]);
   function filter(
     label: string,
     options: string[],
@@ -608,6 +623,7 @@ export default function App() {
             <button
               key={i}
               className={tab === i ? "current" : ""}
+              disabled={!navigationReady}
               onClick={() => navigate(i)}
             >
               <Icon size={19} />
@@ -655,7 +671,7 @@ export default function App() {
             />
             <div className="homeMain">
               <div className="hero">
-                <img
+                <ArtworkImage
                   key={slide}
                   className="scene"
                   fetchPriority="high"
@@ -905,7 +921,7 @@ export default function App() {
                               : ""}
                           </small>
                           <button className="filmLink" onClick={() => open(f)}>
-                            <img {...artwork(f)} alt="" />
+                            <ArtworkImage {...artwork(f)} alt="" />
                             {f[1]}{" "}
                             {note(f).rating
                               ? "★ " + note(f).rating + "/10"
@@ -1051,6 +1067,7 @@ export default function App() {
                     <div className="grid">
                       {results.slice(0, limit).map(card)}
                     </div>
+                    <div ref={loadMoreRef} aria-hidden="true" style={{ height: 1 }} />
                     {results.length > limit ? (
                       <button
                         className="primary loadmore"
@@ -1143,7 +1160,7 @@ export default function App() {
         ) : (
           movie && (
             <div key={movie[0]}>
-              <img className="wide" {...artwork(movie, true)} alt="" />
+              <ArtworkImage className="wide" {...artwork(movie, true)} alt="" />
               <button
                 className="close"
                 aria-label={t("Закрыть", "Close")}
@@ -1225,14 +1242,13 @@ export default function App() {
                             pickPerson([c.id, c.name, c.name, c.photo])
                           }
                         >
-                          {c.photo && (
-                            <img
-                              className="portrait"
-                              src={portrait(c.photo)}
-                              decoding="async"
-                              alt=""
-                            />
-                          )}
+                          <ArtworkImage
+                            variant="portrait"
+                            className="portrait"
+                            src={c.photo ? portrait(c.photo) : undefined}
+                            decoding="async"
+                            alt=""
+                          />
                           {c.name}
                           <small>{c.character}</small>
                         </button>

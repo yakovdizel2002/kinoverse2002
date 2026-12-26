@@ -1,3 +1,4 @@
+import ArtworkImage from "./ArtworkImage";
 import { communityURL } from "./endpoints";
 import { lookup, asFilm } from "./catalog";
 import { roles, knownFor } from "./cast";
@@ -628,7 +629,7 @@ export function Cast({ film, films, t, en, open }: Props & { film: Film }) {
 function FilmLink({ f, open }: { f: Film; open: Props["open"] }) {
   return (
     <button className="filmLink" onClick={() => open(f)}>
-      <img {...artwork(f)} alt="" />
+      <ArtworkImage {...artwork(f)} alt="" />
       <span>
         {f[1]}
         <small>

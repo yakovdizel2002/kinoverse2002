@@ -1,5 +1,6 @@
 "use client";
 import { useEffect, useRef, useState, type VideoHTMLAttributes } from "react";
+import type HlsType from "hls.js";
 import {
   Play,
   Pause,
@@ -49,7 +50,29 @@ export default function CinemaPlayer({
   ...props
 }: Props) {
   const video = useRef<HTMLVideoElement>(null),
-    box = useRef<HTMLDivElement>(null);
+    box = useRef<HTMLDivElement>(null),
+    hls = useRef<HlsType | null>(null);
+  const src = typeof props.src === "string" ? props.src : "",
+    isHls = !!src && /\.m3u8(?:[?#]|$)/i.test(src);
+  const [nativeHls, setNativeHls] = useState(false);
+  useEffect(() => {
+    // Desktop Chrome advertises native HLS in canPlayType, but its demuxer
+    // rejects many CDN playlists/segments. Prefer hls.js whenever MediaSource
+    // exists and keep native HLS for iOS Safari where MSE is unavailable.
+    setNativeHls(
+      typeof MediaSource === "undefined" &&
+      !!document.createElement("video").canPlayType(
+        "application/vnd.apple.mpegurl",
+      ),
+    );
+  }, []);
+  const useHlsJs = isHls && !nativeHls;
+  const { src: _mediaSource, ...videoProps } = props;
+  const playbackHandlers = useRef({
+    autoPlay: props.autoPlay,
+    onError: props.onError,
+  });
+  playbackHandlers.current = { autoPlay: props.autoPlay, onError: props.onError };
   const [playing, play] = useState(false),
     [waiting, wait] = useState(true),
     [time, tick] = useState(0),
@@ -119,7 +142,7 @@ export default function CinemaPlayer({
     recoverAt.current = null;
     setStuck(false);
     const v = video.current;
-    if (!v || !props.autoPlay) return;
+    if (!v || !props.autoPlay || useHlsJs) return;
     let disposed = false;
     void v.play().catch(async error => {
       if (disposed) return;
@@ -136,7 +159,95 @@ export default function CinemaPlayer({
       if (!disposed) wait(false);
     });
     return () => { disposed = true; };
-  }, [props.src, props.autoPlay]);
+  }, [props.src, props.autoPlay, useHlsJs]);
+  useEffect(() => {
+    const v = video.current;
+    if (!v || !useHlsJs || !src) return;
+    let disposed = false;
+    let instance: HlsType | null = null;
+    void import("hls.js")
+      .then(({ default: HlsPlayer }) => {
+        if (disposed || !video.current) return;
+        if (!HlsPlayer.isSupported()) {
+          video.current.dispatchEvent(new Event("error"));
+          return;
+        }
+        const player = new HlsPlayer({
+          enableWorker: true,
+          capLevelToPlayerSize: true,
+          maxBufferLength: 30,
+        });
+        instance = player;
+        hls.current = player;
+        const preferRussianAudio = (player: HlsType) => {
+          const tracks = player.audioTracks || [];
+          if (!tracks.length) return;
+          const current = player.audioTrack;
+          if (current >= 0 && tracks[current] && /^ru/i.test(String(tracks[current].lang || ""))) return;
+          const index = tracks.findIndex(track =>
+            /^ru/i.test(String(track.lang || "")) || /рус|russian|rus/i.test(String(track.name || "")),
+          );
+          if (index >= 0 && player.audioTrack !== index) player.audioTrack = index;
+        };
+        player.on(HlsPlayer.Events.MANIFEST_PARSED, () => {
+          preferRussianAudio(player);
+          const media = video.current;
+          if (disposed || !media || !playbackHandlers.current.autoPlay) return;
+          void media.play().catch(async error => {
+            if (disposed || !video.current) return;
+            if (error?.name === "NotAllowedError" && !media.muted) {
+              media.muted = true;
+              try {
+                await media.play();
+                if (!disposed) setNeedsSound(true);
+              } catch {
+                media.muted = false;
+              }
+            }
+          });
+        });
+        player.on(HlsPlayer.Events.AUDIO_TRACKS_UPDATED, () => {
+          preferRussianAudio(player);
+        });
+        player.on(HlsPlayer.Events.ERROR, (_event, data) => {
+          if (!data.fatal) return;
+          player.destroy();
+          if (hls.current === player) hls.current = null;
+          if (!disposed && video.current)
+            video.current.dispatchEvent(new Event("error"));
+        });
+        player.loadSource(src);
+        player.attachMedia(video.current);
+      })
+      .catch(() => {
+        if (!disposed && video.current)
+          video.current.dispatchEvent(new Event("error"));
+      });
+    return () => {
+      disposed = true;
+      if (instance) instance.destroy();
+      if (hls.current === instance) hls.current = null;
+    };
+  }, [src, useHlsJs]);
+  useEffect(() => {
+    const v = video.current;
+    if (!v || !isHls || useHlsJs) return;
+    const selectRussian = () => {
+      const list = (v as unknown as {
+        audioTracks?: { length: number; [key: number]: { enabled: boolean; language?: string; name?: string } };
+      }).audioTracks;
+      if (!list || !list.length) return;
+      for (let i = 0; i < list.length; i++) {
+        const track = list[i];
+        if (!track) continue;
+        const russian = /^ru/i.test(String(track.language || "")) || /рус|russian|rus/i.test(String(track.name || ""));
+        track.enabled = russian;
+      }
+    };
+    v.addEventListener("loadedmetadata", selectRussian);
+    selectRussian();
+    return () => v.removeEventListener("loadedmetadata", selectRussian);
+  }, [src, isHls, useHlsJs]);
   const recoverAt = useRef<number | null>(null);
   const retried = useRef(false);
   const [needsSound, setNeedsSound] = useState(false);
@@ -159,6 +270,14 @@ export default function CinemaPlayer({
     retried.current = true;
     setStuck(false);
     wait(true);
+    if (hls.current) {
+      hls.current.startLoad();
+      void v.play().catch(() => {
+        wait(false);
+        setStuck(true);
+      });
+      return;
+    }
     // A stalled byte range can survive load() when the browser reuses the same resource.
     const url = new URL(v.currentSrc || v.src, document.baseURI);
     if (
@@ -188,6 +307,14 @@ export default function CinemaPlayer({
     };
     v.addEventListener("progress", progress);
     const id = setInterval(() => {
+      const now = performance.now();
+      // MSE (hls.js) appends data to the buffer without firing media "progress"
+      // events, so watch the buffered end directly while the stream starts.
+      const end = v.buffered.length ? v.buffered.end(v.buffered.length - 1) : 0;
+      if (end > lastBuffered + 0.05) {
+        lastBuffered = end;
+        if (!started.current) since = now;
+      }
       if (
         v.paused ||
         v.ended ||
@@ -196,11 +323,10 @@ export default function CinemaPlayer({
         Math.abs(lastTime - v.currentTime) > 0.05
       ) {
         lastTime = v.currentTime;
-        since = performance.now();
+        since = now;
         return;
       }
       const timeout = !started.current || v.seeking ? 12000 : 8000;
-      const now = performance.now();
       if (now - since < timeout && (started.current || retried.current || now < startupLimit)) return;
       since = performance.now();
       if (onStuck) {
@@ -404,7 +530,8 @@ export default function CinemaPlayer({
       }}
     >
       <video
-        {...props}
+        {...videoProps}
+        src={useHlsJs ? undefined : src}
         ref={video}
         playsInline
         aria-label={caption}

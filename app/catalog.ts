@@ -11,6 +11,7 @@ type Item = {
   genres: number[];
   country?: string;
   poster: string;
+  imdb?: string;
   wide: string;
   overview: string;
   rating: number;
@@ -76,6 +77,7 @@ export function asFilm(x: Item, en: boolean): Film {
     country,
     x.poster,
     x.wide,
+    x.imdb,
   ];
 }
 export async function lookup(
@@ -116,7 +118,7 @@ export function useCatalog(en: boolean, search: string, tryFallback = false) {
             q: search.slice(0, 100),
             page: String(page),
           });
-          const budget = AbortSignal.timeout(8500);
+          const budget = AbortSignal.timeout(12500);
           async function load(q: string) {
             params.set("q", q.slice(0, 100));
             const res = await fetch(apiURL + "?" + params, {
@@ -227,6 +229,7 @@ export function useCatalog(en: boolean, search: string, tryFallback = false) {
   }
   return {
     items: state.key === key ? state.items : [],
+    page: state.key === key ? state.page : 0,
     pending,
     error,
     more: state.key === key && state.more,

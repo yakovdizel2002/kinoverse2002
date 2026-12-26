@@ -1,3 +1,4 @@
+import ArtworkImage from "./ArtworkImage";
 import { useEffect, useState } from "react";
 import { artwork, type Film } from "./data";
 import { Play, Check } from "lucide-react";
@@ -120,7 +121,7 @@ export function History({
             onClick={() => onPlay(x)}
           >
             <span className="watchThumb">
-              <img
+              <ArtworkImage
                 {...artwork(x.film)}
                 loading="lazy"
                 sizes="(max-width: 550px) 42vw, 170px"

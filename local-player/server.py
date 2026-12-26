@@ -80,21 +80,32 @@ def _singleflight(fn):
 
 
 class TimedRequests:
-    @staticmethod
-    def get(*args, **kwargs):
-        kwargs.setdefault("timeout", 12)
-        proxy = os.getenv("REZKA_PROXY_URL")
-        if proxy:
-            kwargs["proxies"] = {"http": proxy, "https": proxy}
-        return _session().get(*args, **kwargs)
+    retry_at = 0.0
 
-    @staticmethod
-    def post(*args, **kwargs):
-        kwargs.setdefault("timeout", 12)
+    @classmethod
+    def request(cls, method, *args, **kwargs):
+        now = time.monotonic()
+        if now < cls.retry_at:
+            raise HTTPException(503, "Источник временно недоступен",
+                                headers={"Retry-After": str(int(cls.retry_at - now) + 1)})
+        kwargs.setdefault("timeout", (3.5, 10))
         proxy = os.getenv("REZKA_PROXY_URL")
         if proxy:
             kwargs["proxies"] = {"http": proxy, "https": proxy}
-        response = _session().post(*args, **kwargs)
+        try:
+            return _session().request(method, *args, **kwargs)
+        except (requests.ConnectionError, requests.Timeout) as exc:
+            cls.retry_at = time.monotonic() + 30
+            raise HTTPException(503, "Источник временно недоступен",
+                                headers={"Retry-After": "30"}) from exc
+
+    @classmethod
+    def get(cls, *args, **kwargs):
+        return cls.request("GET", *args, **kwargs)
+
+    @classmethod
+    def post(cls, *args, **kwargs):
+        response = cls.request("POST", *args, **kwargs)
         action = (kwargs.get("data") or {}).get("action")
         if action and response.status_code in (502, 503, 504):
             # Keep source failures distinct from empty search results.
@@ -392,7 +403,7 @@ def check_source_verification(rezka=None):
     global _verification_until
     now = time.monotonic()
     if rezka is not None:
-        page_title = rezka.soup.title
+        page_title = getattr(getattr(rezka, "soup", None), "title", None)
         if not page_title or "проверяем, что вы не бот" not in page_title.get_text(strip=True).casefold():
             return
         _verification_until = now + 30

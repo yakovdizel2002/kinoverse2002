@@ -59,7 +59,16 @@ const home=(await import('node:fs')).readFileSync('app/page.tsx','utf8')
 assert.doesNotMatch(home,/watchRow|screenings|Смотреть бесплатно|Watch for free|className="badge"/)
 console.log('Catalog, scores and player checks passed')
 const rows=JSON.parse((await import('node:fs')).readFileSync('app/ruTitles.json','utf8'))
-assert.deepEqual(rows.map(x=>x.ru.id).sort(),Object.keys(manifest).sort())
+const directManifest=JSON.parse((await import('node:fs')).readFileSync('app/directSources.json','utf8'))
+const catalogIds=new Set(films.map(f=>f[0]))
+for(const id of [...Object.keys(manifest),...Object.keys(directManifest)]){
+ assert(catalogIds.has(id)||rows.some(x=>x.ru.id===id),'source for missing card '+id)
+}
+for(const row of rows)assert(catalogIds.has(row.ru.id)||manifest[row.ru.id]||directManifest[row.ru.id],'RU title missing from catalog '+row.ru.id)
+for(const [id,list] of Object.entries(directManifest)){
+ assert.ok(list.length)
+ for(const s of list)assert(['cinemar','datavex','seasonvar'].includes(s.resolver))
+}
 for(const r of rows){
  assert.equal(r.ru.id,r.en.id)
  assert.equal(r.ru.year,r.en.year)
