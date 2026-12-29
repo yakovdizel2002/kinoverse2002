@@ -6,6 +6,7 @@ import { createHash } from "node:crypto";
 import { promises as fs } from "node:fs";
 import path from "node:path";
 import { parseArgs } from "node:util";
+import { setTimeout as delay } from "node:timers/promises";
 
 const { values } = parseArgs({ options: {
   snapshot: { type: "string", default: process.cwd() },
@@ -66,16 +67,18 @@ async function run(cards, manifest) {
     }
   } catch (e) { if (e.code !== "ENOENT") throw e; }
   let stopping = false, nextRequest = 0, attempted = 0;
-  process.on("SIGTERM", () => { stopping = true; });
-  process.on("SIGINT", () => { stopping = true; });
+  const shutdown = new AbortController();
+  const stop = () => { stopping = true; shutdown.abort(); };
+  process.on("SIGTERM", stop);
+  process.on("SIGINT", stop);
   const nativeFetch = globalThis.fetch;
   globalThis.fetch = async (input, options = {}) => {
     const url = new URL(String(input), "http://127.0.0.1:3000");
     if (/\.(?:m3u8|mp4|m4s|ts|mp3|aac)(?:$|[?#])/i.test(url.href)) throw Error("Media download excluded from audit");
-    await new Promise(resolve => setTimeout(resolve, Math.max(0, nextRequest - Date.now())));
+    await delay(Math.max(0, nextRequest - Date.now()), undefined, { signal: shutdown.signal });
     options.signal?.throwIfAborted();
     nextRequest = Date.now() + 1000;
-    const response = await nativeFetch(url, { ...options, signal: AbortSignal.any([options.signal || new AbortController().signal, AbortSignal.timeout(20000)]) });
+    const response = await nativeFetch(url, { ...options, signal: AbortSignal.any([shutdown.signal, options.signal || new AbortController().signal, AbortSignal.timeout(20000)]) });
     if ([429, 502, 503, 504].includes(response.status)) {
       const retry = Number(response.headers.get("retry-after"));
       nextRequest = Date.now() + Math.min(120000, Math.max(10000, Number.isFinite(retry) ? retry * 1000 : 0));
