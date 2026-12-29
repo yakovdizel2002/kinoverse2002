@@ -1883,9 +1883,34 @@ button.userProfileLink {
   inset: 0;
 }
 
-.avatarUpload { display: grid; gap: 6px; max-width: 320px; }
-.avatarUpload label { display: grid; gap: 8px; }
-.avatarUpload input { max-width: 100%; }
+.avatarUpload { display: grid; gap: 8px; min-width: 0; max-width: 100%; }
+.avatarUpload input[hidden] { display: none; }
+.avatarUpload [role="status"] { margin: 0; font-size: 13px; }
+.profileIdentity { display: inline-flex; align-items: center; gap: 12px; min-width: 0; }
+.profileAvatar { display: inline-flex; width: 56px; height: 56px; flex: 0 0 56px; border-radius: 50%; object-fit: cover; background: linear-gradient(130deg, #9260ff, #473073); }
+.profileAvatarInitial { align-items: center; justify-content: center; font-size: 22px; color: white; font-weight: 800; }
+.profileNames { display: flex; flex-direction: column; min-width: 0; gap: 3px; text-align: left; line-height: 1.3; }
+.profileNames strong, .profileNames small { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 220px; }
+.profileNames small { color: #bfb0e8; font-size: 13px; margin: 0; }
+.avatarPicker { display: inline-flex; position: relative; padding: 0; flex: 0 0 56px; width: 56px; height: 56px; border: 0; border-radius: 50%; cursor: pointer; }
+.avatarPicker:focus-visible { outline: 2px solid #c7a6ff; outline-offset: 4px; }
+.avatarPickerHint { position: absolute; inset: 0; display: flex; align-items: center; justify-content: center; border-radius: 50%; background: #100b18c9; color: white; font-size: 10px; line-height: 1.2; text-align: center; padding: 5px; opacity: 0; transition: opacity .15s; }
+.avatarPicker:hover .avatarPickerHint, .avatarPicker:focus-visible .avatarPickerHint, .avatarPicker[aria-busy="true"] .avatarPickerHint { opacity: 1; }
+.avatarPickerCamera { position: absolute; right: -2px; bottom: -1px; display: grid; place-items: center; width: 21px; height: 21px; border: 2px solid #15131c; border-radius: 50%; background: #8351cf; color: white; }
+header nav .accountNavButton .profileAvatar { width: 34px; height: 34px; flex-basis: 34px; font-size: 15px; }
+header nav .accountNavButton .profileIdentity { gap: 8px; }
+header nav .accountNavButton .profileNames strong { font-size: 13px; max-width: 135px; }
+header nav .accountNavButton .profileNames small { font-size: 11px; max-width: 135px; }
+@media (min-width: 851px) and (max-width: 1100px) {
+  header nav .accountNavButton .profileNames strong, header nav .accountNavButton .profileNames small { max-width: 95px; }
+}
+@media (max-width: 850px) {
+  header nav .accountNavButton .profileIdentity { flex-direction: column; gap: 3px; max-width: 100%; }
+  header nav .accountNavButton .profileAvatar { width: 24px; height: 24px; flex-basis: 24px; font-size: 11px; }
+  header nav .accountNavButton .profileNames strong { display: none; }
+  header nav .accountNavButton .profileNames small { font-size: 10px; max-width: 62px; }
+  header nav .accountNavButton .profileNames strong:only-child { display: block; font-size: 10px; max-width: 62px; }
+}
 .reviewReplace { border: 1px solid #8464b5; padding: 16px; border-radius: 12px; margin-top: 14px; }
 .reviewReplace blockquote { margin: 12px 0; white-space: pre-wrap; overflow-wrap: anywhere; }
 .reviewReplace button + button { margin-left: 12px; }

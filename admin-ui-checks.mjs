@@ -18,7 +18,7 @@ import ReviewComposer from './app/ReviewComposer';
 import AvatarUpload from './app/AvatarUpload';
 createRoot(document.getElementById('root')).render(<>
   <ReviewComposer film="m550" onPublished={async()=>{window.published=(window.published||0)+1}}/>
-  <AvatarUpload onSaved={user=>{window.avatar=user.photo}}/>
+  <AvatarUpload account={{id:7,name:'Яков',username:'tvyoboss'}} onSaved={user=>{window.avatar=user.photo}}/>
 </>);`,
     resolveDir: process.cwd(),
     loader: "tsx",
@@ -93,24 +93,29 @@ try {
   await page.getByRole("button", { name: "Заменить", exact: true }).click();
   await page.waitForFunction(() => window.published === 1);
   assert.equal(publications.at(-1).expectedPrevious, "2026-01-01T00:00:00Z");
-  await page
-    .getByLabel("Загрузить аватар", { exact: true })
-    .setInputFiles({
-      name: "huge.jpg",
-      mimeType: "image/jpeg",
-      buffer: Buffer.alloc(2 * 1024 * 1024 + 1),
-    });
+  await page.getByLabel("Файл аватара", { exact: true }).setInputFiles({
+    name: "huge.jpg",
+    mimeType: "image/jpeg",
+    buffer: Buffer.alloc(2 * 1024 * 1024 + 1),
+  });
   await page.getByText("Максимальный размер — 2 МБ", { exact: true }).waitFor();
   assert.equal(changes, 0);
+  assert.equal(
+    await page.getByText("Загрузить аватар", { exact: true }).count(),
+    0,
+  );
+  const choose = page.waitForEvent("filechooser");
   await page
-    .getByLabel("Загрузить аватар", { exact: true })
-    .setInputFiles({
-      name: "small.png",
-      mimeType: "image/png",
-      buffer: Buffer.from(
-        "fixture upload, server decoding covered by Python tests",
-      ),
-    });
+    .getByRole("button", { name: "Выбрать файл аватара", exact: true })
+    .click();
+  const chooser = await choose;
+  await chooser.setFiles({
+    name: "small.png",
+    mimeType: "image/png",
+    buffer: Buffer.from(
+      "fixture upload, server decoding covered by Python tests",
+    ),
+  });
   await page.waitForFunction(() => window.avatar === "/test-avatar.webp");
   assert.equal(changes, 1);
   // Reproduce the exact width/height attribute mismatch from the poster bug.

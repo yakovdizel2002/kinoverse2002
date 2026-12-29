@@ -1,6 +1,7 @@
 "use client";
 import "./graphite.css";
 import AvatarUpload from "./AvatarUpload";
+import ProfileIdentity from "./ProfileIdentity";
 import ReviewComposer from "./ReviewComposer";
 import { api, type Account, type ServerRatings } from "./community";
 import { FilmScene } from "./FilmScene";
@@ -740,12 +741,13 @@ export default function App() {
           {[House, Search, LayoutGrid, Bookmark, Users, UserRound].map((Icon, i) => (
             <button
               key={i}
-              className={tab === i ? "current" : ""}
+              className={[tab === i ? "current" : "", i === 5 && account ? "accountNavButton" : ""].filter(Boolean).join(" ")}
+              aria-label={i === 5 && account ? t("Профиль", "Profile") + " " + (account.username ? "@" + account.username.replace(/^@+/, "") : account.name) : undefined}
+              title={i === 5 && account ? account.name + (account.username ? " · @" + account.username.replace(/^@+/, "") : "") : undefined}
               disabled={!navigationReady}
               onClick={() => navigate(i)}
             >
-              <Icon size={19} />
-              {sections[i]}
+              {i === 5 && account ? <ProfileIdentity account={account} /> : <><Icon size={19} />{sections[i]}</>}
             </button>
           ))}
         </nav>
@@ -964,7 +966,7 @@ export default function App() {
             ) : tab === 5 ? (
               <>
                 <div className="authHeader">
-                  <Author person={account || { name: t("Гость", "Guest") }} />
+                  {account ? <AvatarUpload account={account} en={en} onSaved={user => setAuth(user)} /> : <Author person={{ name: t("Гость", "Guest") }} />}
                   {account && (
                     <button
                       type="button"
@@ -993,7 +995,6 @@ export default function App() {
                 )}
                 {account ? (
                   <div className="authMeta">
-                    <AvatarUpload onSaved={user => setAuth(user)} />
                     {account.isAdmin && <a href="/admin">Администрирование</a>}
                     {account.telegramLinked ? (
                       <span className="authBadge">
