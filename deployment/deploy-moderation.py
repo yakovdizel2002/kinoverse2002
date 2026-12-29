@@ -24,6 +24,8 @@ API = Path("/opt/wcinema-player")
 CURRENT = Path("/opt/wcinema/current")
 NODE = Path("/opt/wcinema/node/bin")
 STATE = Path("/var/lib/wcinema-moderation")
+BACKUP_PARENT = Path("/root")
+WEB_PARENT = Path("/opt/wcinema")
 DROPIN = Path("/etc/systemd/system/wcinema-player.service.d/90-admin-moderation.conf")
 CONFIG = f"""# Installed by the reviewed WCinema moderation release.
 [Service]
@@ -41,11 +43,11 @@ def digest(path):
     return hashlib.sha256(Path(path).read_bytes()).hexdigest()
 
 
-def run(args, *, cwd=None, user=None, env=None, capture=False):
+def run(args, *, cwd=None, user=None, env=None, capture=False, umask=-1):
     args = [str(a) for a in args]
     if user:
         args = ["runuser", "-u", user, "--"] + args
-    result = subprocess.run(args, cwd=cwd, env=env, check=True,
+    result = subprocess.run(args, cwd=cwd, env=env, check=True, umask=umask,
                             stdout=subprocess.PIPE if capture else None, text=True)
     return result.stdout.strip() if capture else None
 
@@ -183,7 +185,7 @@ def export_for_rollback(paths):
             install_bytes(path, json.dumps(public, ensure_ascii=False).encode(), user="www-data")
 
 
-def preflight(manifest):
+def preflight(manifest, resume=False):
     if os.geteuid() != 0:
         raise RuntimeError("Run this reviewed installer as root")
     if not CURRENT.is_symlink() or not CURRENT.resolve().is_relative_to("/opt/wcinema"):
@@ -208,9 +210,9 @@ def preflight(manifest):
         if not (HERE / name).is_file() or digest(HERE / name) != expected:
             raise RuntimeError("Bundle integrity mismatch: " + name)
     mem = dict(line.split(":", 1) for line in Path("/proc/meminfo").read_text().splitlines())
-    if int(mem["MemAvailable"].strip().split()[0]) < 1400 * 1024:
+    if not resume and int(mem["MemAvailable"].strip().split()[0]) < 1400 * 1024:
         raise RuntimeError("Less than 1400 MiB available RAM; postpone the build")
-    required = max(3 * 1024**3, release_size(CURRENT.resolve()) + 1536 * 1024**2)
+    required = 128 * 1024**2 if resume else max(3 * 1024**3, release_size(CURRENT.resolve()) + 1536 * 1024**2)
     if shutil.disk_usage("/opt/wcinema").free < required:
         raise RuntimeError("Insufficient disk space for the staged assets, dependencies and build")
     for command in ("runuser", "git", "systemctl"):
@@ -226,47 +228,85 @@ def preflight(manifest):
         raise RuntimeError("Deploy the updated Supabase function before updating the VPS")
 
 
-def deploy():
+def resume_paths(paths, manifest):
+    backup, web, api_stage = (Path(path) for path in paths)
+    expected = ((backup, BACKUP_PARENT, "wcinema-admin-backup."),
+                (web, WEB_PARENT, "release-admin-"), (api_stage, API, ".moderation-check-"))
+    for path, parent, prefix in expected:
+        if path.is_symlink() or not path.is_dir() or path.resolve().parent != parent or not path.name.startswith(prefix):
+            raise RuntimeError("Unexpected resume directory")
+    record = json.loads((backup / "release.json").read_text())
+    previous = Path(record["previous_link"])
+    if not previous.is_absolute():
+        previous = CURRENT.parent / previous
+    if record["revision"] != manifest["revision"] or CURRENT.resolve() != previous.resolve():
+        raise RuntimeError("The live release changed since preparation; resume cancelled")
+    if digest(backup / "watch_party.py") != manifest["previous_api_sha256"]:
+        raise RuntimeError("Backup does not match the reviewed API")
+    build = web / ".next/BUILD_ID"
+    if not build.is_file() or not build.read_text().strip():
+        raise RuntimeError("The prepared web build is missing")
+    if json.loads((web / ".next/required-server-files.json").read_text()).get("appDir") != str(web):
+        raise RuntimeError("The prepared build belongs to a different directory")
+    for source in list((web / "app").rglob("*")) + [web / "package.json", web / "package-lock.json", web / "next.config.mjs", web / "tsconfig.json"]:
+        if source.is_file() and source.stat().st_mtime > build.stat().st_mtime + 1:
+            raise RuntimeError("Source changed after the web build; it cannot be reused")
+    run(["git", "apply", "--reverse", "--check", HERE / "web.patch"], cwd=web)
+    for name in CODE_FILES + ("test_moderation.py",):
+        if (api_stage / name).read_bytes() != (HERE / "api" / name).read_bytes():
+            raise RuntimeError("The API staging files changed")
+    return backup, web, api_stage
+
+
+def deploy(resume=None):
     manifest = json.loads((HERE / "manifest.json").read_text())
-    preflight(manifest)
+    preflight(manifest, resume=bool(resume))
     live, old_link, paths = CURRENT.resolve(), os.readlink(CURRENT), legacy_paths()
-    backup = Path(tempfile.mkdtemp(prefix="wcinema-admin-backup.", dir="/root"))
+    if resume:
+        backup, web, api_stage = resume_paths(resume, manifest)
+        print("REUSING_VERIFIED_WEB_BUILD", web, flush=True)
+    else:
+        backup = Path(tempfile.mkdtemp(prefix="wcinema-admin-backup.", dir=BACKUP_PARENT))
+        web = Path(tempfile.mkdtemp(prefix="release-admin-", dir=WEB_PARENT))
+        api_stage = Path(tempfile.mkdtemp(prefix=".moderation-check-", dir=API))
     print("BACKUP_DIRECTORY", backup, flush=True)
     originals = {}
     for name in CODE_FILES:
         path = API / name
         originals[name] = path.read_bytes() if path.is_file() else None
-        if originals[name] is not None:
+        if originals[name] is not None and not resume:
             (backup / name).write_bytes(originals[name])
-    (backup / "release.json").write_text(json.dumps({"previous_link": old_link, "revision": manifest["revision"]}))
-    web = Path(tempfile.mkdtemp(prefix="release-admin-", dir="/opt/wcinema"))
-    api_stage = Path(tempfile.mkdtemp(prefix=".moderation-check-", dir=API))
+    if not resume:
+        (backup / "release.json").write_text(json.dumps({"previous_link": old_link, "revision": manifest["revision"]}))
     web_changed = api_changed = False
     stage_process = None
     stage_log = None
     try:
-        print("PREPARING_ISOLATED_WEB_RELEASE", web, flush=True)
-        shutil.copytree(live, web, dirs_exist_ok=True, symlinks=True, ignore=ignore_release)
-        for name in ("next-env.d.ts", "tsconfig.json", "package-lock.json", "package.json", "next.config.mjs"):
-            candidate = web / name
-            if candidate.is_symlink():
-                install_bytes(candidate, candidate.read_bytes(), mode=0o644)
-        run(["git", "apply", "--check", HERE / "web.patch"], cwd=web)
-        run(["git", "apply", HERE / "web.patch"], cwd=web)
-        owned_tree(web, "wcinema")
         env = {**os.environ, "PATH": str(NODE) + ":" + os.environ.get("PATH", "/usr/bin:/bin"),
                "NEXT_TELEMETRY_DISABLED": "1", "npm_config_cache": str(web / ".npm-cache")}
-        run([NODE / "npm", "ci", "--include=dev", "--no-audit", "--no-fund"], cwd=web, user="wcinema", env=env)
-        run([NODE / "npm", "run", "build"], cwd=web, user="wcinema", env=env)
-        run([NODE / "node", "checks.mjs"], cwd=web, user="wcinema", env=env)
+        if not resume:
+            print("PREPARING_ISOLATED_WEB_RELEASE", web, flush=True)
+            shutil.copytree(live, web, dirs_exist_ok=True, symlinks=True, ignore=ignore_release)
+            for name in ("next-env.d.ts", "tsconfig.json", "package-lock.json", "package.json", "next.config.mjs"):
+                candidate = web / name
+                if candidate.is_symlink():
+                    install_bytes(candidate, candidate.read_bytes(), mode=0o644)
+            run(["git", "apply", "--check", HERE / "web.patch"], cwd=web)
+            run(["git", "apply", HERE / "web.patch"], cwd=web)
+            owned_tree(web, "wcinema")
+            run([NODE / "npm", "ci", "--include=dev", "--no-audit", "--no-fund"], cwd=web, user="wcinema", env=env)
+            run([NODE / "npm", "run", "build"], cwd=web, user="wcinema", env=env)
+            run([NODE / "node", "checks.mjs"], cwd=web, user="wcinema", env=env)
         import socket
         with socket.socket() as s:
             s.bind(("127.0.0.1", 0)); port = s.getsockname()[1]
-        stage_log = (backup / "staged-web.log").open("wb")
+        stage_log = (backup / ("staged-web-" + str(time.time_ns()) + ".log")).open("wb")
         stage_process = subprocess.Popen(["runuser", "-u", "wcinema", "--", str(NODE / "node"), "node_modules/next/dist/bin/next", "start", "-H", "127.0.0.1", "-p", str(port)], cwd=web, env=env, stdout=stage_log, stderr=subprocess.STDOUT, start_new_session=True)
         wait_http(port); wait_http(port, "/admin"); wait_http(port, "/api/playback-error", 403)
         print("STAGED_WEB_PASSED", flush=True)
-        run([API / "venv/bin/python", "-m", "pip", "install", "--only-binary=:all:", "Pillow==13.0.0"])
+        run([API / "venv/bin/python", "-m", "pip", "install", "--only-binary=:all:", "Pillow==13.0.0"], umask=0o022)
+        run([API / "venv/bin/python", HERE / "repair-pillow-permissions.py"])
+        run([API / "venv/bin/python", "-c", "from PIL import Image; print('PILLOW_RUNTIME_ACCESS_OK', Image.__version__)"], user="www-data")
         for name in CODE_FILES + ("test_moderation.py",):
             shutil.copyfile(HERE / "api" / name, api_stage / name)
         owned_tree(api_stage, "www-data")
@@ -356,7 +396,10 @@ if __name__ == "__main__":
     try:
         with open("/run/lock/wcinema-admin-deploy.lock", "w") as lock:
             fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
-            deploy()
+            import argparse
+            parser = argparse.ArgumentParser()
+            parser.add_argument("--resume", nargs=3, metavar=("BACKUP", "WEB", "API_STAGE"))
+            deploy(resume=parser.parse_args().resume)
     except Exception as error:
         print("ERROR", type(error).__name__, str(error), flush=True)
         sys.exit(1)

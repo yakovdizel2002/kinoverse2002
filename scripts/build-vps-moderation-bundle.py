@@ -12,7 +12,8 @@ PREVIOUS_API = "256057f9ab80dc6d17dfbee6d0f75501fdd528310f17eba28783fcfdbf56ee5d
 subprocess.run(["git", "diff", "--quiet", "HEAD", "--", "app", "package.json", "package-lock.json", "local-player", "deployment/deploy-moderation.py"], cwd=ROOT, check=True)
 revision = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=ROOT).decode().strip()
 prefix = "wcinema-update-" + revision[:12]
-files = {"deploy.py": (ROOT / "deployment/deploy-moderation.py").read_bytes()}
+files = {"deploy.py": (ROOT / "deployment/deploy-moderation.py").read_bytes(),
+         "repair-pillow-permissions.py": (ROOT / "deployment/repair-pillow-permissions.py").read_bytes()}
 for name in ("watch_party.py", "moderation.py", "avatars.py", "test_moderation.py"):
     files["api/" + name] = (ROOT / "local-player" / name).read_bytes().replace(b"\r\n", b"\n")
 files["web.patch"] = subprocess.check_output(["git", "diff", "--binary", BASE, "HEAD", "--", "app", "package.json", "package-lock.json"], cwd=ROOT)
