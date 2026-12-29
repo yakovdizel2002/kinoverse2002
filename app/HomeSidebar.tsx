@@ -171,7 +171,7 @@ export function HomeSidebar({
     let cancelled = false;
     Promise.all([
       api<{ posts: ReviewPost[] }>("feed", { mine: false }).catch(() => ({ posts: [] })),
-      fetch(`${partyApiBase()}/reviews`)
+      fetch(`${partyApiBase()}/reviews`, { cache: "no-cache" })
         .then((r) => (r.ok ? r.json() : { reviews: [] }))
         .catch(() => ({ reviews: [] })),
     ]).then(([supa, guest]) => {
@@ -359,7 +359,7 @@ export function FilmReviews({
     const targets = new Set([filmId, aliasId].filter(Boolean));
     Promise.all([
       api<{ posts: ReviewPost[] }>("feed", { mine: false, film: aliasId || filmId }).catch(() => ({ posts: [] })),
-      fetch(`${partyApiBase()}/reviews?film=${encodeURIComponent(filmId)}`)
+      fetch(`${partyApiBase()}/reviews?film=${encodeURIComponent(filmId)}`, { cache: "no-cache" })
         .then((r) => (r.ok ? r.json() : { reviews: [] }))
         .catch(() => ({ reviews: [] })),
     ])

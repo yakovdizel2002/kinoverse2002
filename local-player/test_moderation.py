@@ -52,6 +52,22 @@ class ModerationTests(unittest.TestCase):
         self.assertTrue(self.client.get("/api/party/reviews").json()["reviews"][0]["edited"])
         self.assertIn("Guest review", self.store.listing("audit")["items"][-1]["before_value"])
 
+    def test_existing_vps_etag_cache_survives_publication_and_moderation(self):
+        first = self.client.get("/api/party/reviews?film=m550")
+        self.assertEqual(first.headers["cache-control"], "public, max-age=20")
+        tag = first.headers["etag"]
+        unchanged = self.client.get("/api/party/reviews?film=m550", headers={"If-None-Match": "W/" + tag})
+        self.assertEqual(unchanged.status_code, 304)
+        self.assertEqual(self.client.post("/api/party/reviews", json={"film": "m550", "body": "Visible"}).status_code, 200)
+        changed = self.client.get("/api/party/reviews?film=m550", headers={"If-None-Match": tag})
+        self.assertEqual(changed.status_code, 200)
+        self.assertNotEqual(changed.headers["etag"], tag)
+        message = self.store.listing("reviews")["items"][0]
+        self.store.change(1, "hide", message["id"], "Moderated")
+        hidden = self.client.get("/api/party/reviews?film=m550", headers={"If-None-Match": changed.headers["etag"]})
+        self.assertEqual(hidden.status_code, 200)
+        self.assertEqual(hidden.json()["reviews"], [])
+
     def test_guest_and_regular_users_cannot_read_or_change_private_data(self):
         self.assertEqual(self.client.get("/api/party/admin/data").status_code, 403)
         with patch.object(moderation, "identity", AsyncMock(return_value={"id": 2, "isAdmin": False})):
