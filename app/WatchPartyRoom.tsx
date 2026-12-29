@@ -1,4 +1,6 @@
 "use client";
+
+import { filmToPartyFilm } from "./partyFilm";
 import ArtworkImage from "./ArtworkImage";
 
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
@@ -31,7 +33,7 @@ import {
   getPartyRoom,
 } from "./watchParty";
 
-import { directMirrors, isSeries, episodeVoices, playbackRequest, getPlaybackCatalog, playerApi, type CatalogData } from "./playbackCatalog";
+import { directMirrors, episodeVoices, playbackRequest, getPlaybackCatalog, playerApi, type CatalogData } from "./playbackCatalog";
 import { reportStart } from "./viewingFeed";
 
 function formatTime(sec: number): string {
@@ -54,19 +56,6 @@ function getClientId(): string {
   } catch {
     return Math.random().toString(36).slice(2, 10);
   }
-}
-
-export function filmToPartyFilm(f: Film): PartyFilm {
-  return {
-    id: f[0],
-    title: f[1],
-    original: f[8] || "",
-    year: Number(f[2] || 0),
-    serial: isSeries(f),
-    season: 0,
-    episode: 0,
-    translation: "",
-  };
 }
 
 export function WatchPartyRoom({

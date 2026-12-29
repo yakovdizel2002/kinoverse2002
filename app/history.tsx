@@ -56,12 +56,13 @@ export function recordWatch(profile: string, entry: Watch) {
       );
   } catch {}
 }
-export function useHistory(profile: string) {
+export function useHistory(profile: string, deferred = false) {
   const [state, set] = useState<{ profile: string; items: Watch[] }>({
     profile: "",
     items: [],
   });
   useEffect(() => {
+    if (deferred) return;
     const refresh = () => set({ profile, items: readWatch(profile) });
     refresh();
     window.addEventListener("wc-history", refresh);
@@ -70,7 +71,7 @@ export function useHistory(profile: string) {
       window.removeEventListener("wc-history", refresh);
       window.removeEventListener("storage", refresh);
     };
-  }, [profile]);
+  }, [profile, deferred]);
   return state.profile === profile ? state.items : [];
 }
 export function part(x: Watch, en: boolean) {

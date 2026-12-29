@@ -9,7 +9,7 @@ function image(body: BodyInit | null, type: string, cache: string) {
   return new Response(body, {
     headers: {
       "Content-Type": type,
-      "Cache-Control": cache === "STALE" ? "public, max-age=300" : "public, max-age=86400, stale-while-revalidate=604800",
+      "Cache-Control": cache === "STALE" ? "public, max-age=300" : "public, max-age=2592000, stale-while-revalidate=604800",
       "X-Artwork-Cache": cache,
     },
   });

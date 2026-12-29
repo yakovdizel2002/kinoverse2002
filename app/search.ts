@@ -8,6 +8,7 @@ const latin =
     " ",
   );
 const nicknames: Record<string, string[]> = {
+  m671: ["Гарри Поттер", "Harry Potter"],
   m209112: ["Бэтмен против Супермена На заре справедливости"],
   m559969: ["El Camino фильм по мотивам сериала Во все тяжкие"],
   m9377: ["Выходной день Ферриса Бьюллера"],
@@ -159,7 +160,7 @@ function score(query: Name, title: Name) {
     Math.abs(q.length - s.length) <= 2
   ) {
     const fuzzy = wordScore(q, s, false);
-    if (fuzzy) return fuzzy;
+    if (fuzzy) return fuzzy + (title.words.length === 1 ? 5 : 0);
   }
   let total = 0;
   const multi = query.words.length > 1;

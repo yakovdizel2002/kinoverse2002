@@ -311,6 +311,7 @@ export type Film = readonly [
   string?,
   string?,
   string?, // IMDb ID when supplied by the catalog
+  (readonly string[])?,
 ];
 function metahubArtwork(f: Film, wide: boolean) {
   const aliasesById: Readonly<Record<string, string>> = aliases;

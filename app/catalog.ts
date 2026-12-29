@@ -1,3 +1,4 @@
+import { genreLabels, titleCategory } from "./catalogMetadata";
 import { buildIndex, searchTitles, fallbackTerms } from "./search";
 import { useEffect, useState } from "react";
 import { Film } from "./data";
@@ -17,28 +18,6 @@ type Item = {
   rating: number;
   cast?: { id: number; name: string; character: string; photo: string }[];
 };
-const genres: Record<number, string[]> = {
-  28: ["Боевик", "Action"],
-  12: ["Приключения", "Adventure"],
-  16: ["Анимация", "Animation"],
-  35: ["Комедия", "Comedy"],
-  80: ["Криминал", "Crime"],
-  99: ["Документальный", "Documentary"],
-  18: ["Драма", "Drama"],
-  10751: ["Семейный", "Family"],
-  14: ["Фэнтези", "Fantasy"],
-  36: ["История", "History"],
-  27: ["Ужасы", "Horror"],
-  10402: ["Музыка", "Music"],
-  9648: ["Детектив", "Mystery"],
-  10749: ["Романтика", "Romance"],
-  878: ["Фантастика", "Sci-Fi"],
-  53: ["Триллер", "Thriller"],
-  37: ["Вестерн", "Western"],
-  10759: ["Приключения", "Adventure"],
-  10765: ["Фантастика", "Sci-Fi"],
-  10752: ["Военный", "War"],
-};
 const regions: Intl.DisplayNames[] = [];
 function countryName(code: string, en: boolean) {
   const formatter = (regions[+en] ??= new Intl.DisplayNames(
@@ -48,19 +27,11 @@ function countryName(code: string, en: boolean) {
   return formatter.of(code) || "";
 }
 export function asFilm(x: Item, en: boolean): Film {
-  const tv = x.id.startsWith("t"),
-    animation = x.genres?.includes(16);
-  const type = animation
-    ? x.language === "ja"
-      ? 3
-      : 4
-    : tv
-      ? x.language === "ko"
-        ? 5
-        : 2
-      : 1;
+  const tv = x.id.startsWith("t");
+  const kind = titleCategory(tv, x.genres || [], x.language, x.country);
+  const actualGenres = genreLabels(x.genres || [], en);
   const g =
-    genres[x.genres?.[0]]?.[+en] ||
+    actualGenres[0] ||
     (tv ? (en ? "TV show" : "Сериал") : en ? "Movie" : "Фильм");
   const country =
     x.country && /^[A-Z]{2}$/.test(x.country) ? countryName(x.country, en) : "";
@@ -68,7 +39,7 @@ export function asFilm(x: Item, en: boolean): Film {
     x.id,
     x.title || x.original,
     +x.year || 0,
-    type,
+    kind,
     g,
     x.rating || 0,
     tv ? (en ? "TV show" : "Сериал") : en ? "Movie" : "Фильм",
@@ -78,6 +49,7 @@ export function asFilm(x: Item, en: boolean): Film {
     x.poster,
     x.wide,
     x.imdb,
+    actualGenres,
   ];
 }
 export async function lookup(
@@ -86,7 +58,8 @@ export async function lookup(
   signal?: AbortSignal,
 ): Promise<Item> {
   const r = await fetch(apiURL + "?id=" + id + "&lang=" + (en ? "en" : "ru"), {
-    signal,
+    signal: signal ? AbortSignal.any([signal, AbortSignal.timeout(8000)]) : AbortSignal.timeout(8000),
+    priority: "high",
   });
   if (!r.ok) throw Error();
   return r.json();

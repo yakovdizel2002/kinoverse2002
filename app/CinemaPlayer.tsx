@@ -1,4 +1,5 @@
 "use client";
+
 import { useEffect, useRef, useState, type VideoHTMLAttributes } from "react";
 import type HlsType from "hls.js";
 import {
@@ -33,6 +34,7 @@ type MobileVideo = HTMLVideoElement & {
 type Props = VideoHTMLAttributes<HTMLVideoElement> & {
   en: boolean;
   caption: string;
+  rateRef: { current: number };
   resumeKey?: string;
   onStuck?: (video: HTMLVideoElement) => void;
   onPosition?: (position: number, duration: number, done: boolean) => void;
@@ -42,6 +44,7 @@ type Props = VideoHTMLAttributes<HTMLVideoElement> & {
 export default function CinemaPlayer({
   en,
   caption,
+  rateRef,
   resumeKey,
   onPosition,
   onStuck,
@@ -79,7 +82,7 @@ export default function CinemaPlayer({
     [duration, length] = useState(0),
     [buffer, fill] = useState(0),
     [volume, level] = useState(1),
-    [rate, speed] = useState(1),
+    [rate, speed] = useState(rateRef.current),
     [full, expand] = useState(false),
     [menu, settings] = useState(false),
     [hidden, hide] = useState(false),
@@ -91,6 +94,10 @@ export default function CinemaPlayer({
   const t = (ru: string, eng: string) => (en ? eng : ru);
   function wake() {
     clearTimeout(timer.current);
+    if (hidden && video.current) {
+      tick(video.current.currentTime);
+      progress();
+    }
     hide(false);
     timer.current = setTimeout(() => hide(true), 2700);
   }
@@ -507,6 +514,7 @@ export default function CinemaPlayer({
         const v = video.current!;
         switch (e.key.toLowerCase()) {
           case " ":
+          case "enter":
           case "k":
             toggle();
             break;
@@ -554,10 +562,12 @@ export default function CinemaPlayer({
           const v = e.currentTarget;
           length(Number.isFinite(v.duration) ? v.duration : 0);
           resolution(v.videoHeight);
+          v.defaultPlaybackRate = rateRef.current;
+          v.playbackRate = rateRef.current;
           if (recoverAt.current !== null) {
             v.currentTime = recoverAt.current;
             recoverAt.current = null;
-            v.playbackRate = rate;
+
             return;
           }
           if (resumeKey)
@@ -585,6 +595,7 @@ export default function CinemaPlayer({
         }}
         onPause={(e) => {
           checkpoint(e.currentTarget);
+          tick(e.currentTarget.currentTime);
           play(false);
           wait(false);
         }}
@@ -622,11 +633,12 @@ export default function CinemaPlayer({
           }
           props.onEnded?.(e);
         }}
-        onProgress={progress}
+        onProgress={quiet ? undefined : progress}
         onTimeUpdate={(e) => {
           const v = e.currentTarget;
-          tick(v.currentTime);
-          progress();
+          const intro = (seconds: number) => seconds >= 5 && seconds < 120;
+          if (!quiet || (skipIntro && intro(time) !== intro(v.currentTime))) tick(v.currentTime);
+          if (!quiet) progress();
           if (
             recoverAt.current === null &&
             v.readyState >= 1 &&
@@ -650,7 +662,7 @@ export default function CinemaPlayer({
         <button
           type="button"
           className="wcSkipIntro"
-          onClick={() => seek(time + 85)}
+          onClick={() => seek(video.current!.currentTime + 85)}
         >
           {t("Пропустить интро +85с", "Skip intro +85s")}
         </button>
@@ -711,7 +723,10 @@ export default function CinemaPlayer({
                 key={n}
                 aria-pressed={rate === n}
                 onClick={() => {
-                  video.current!.playbackRate = n;
+                  const v = video.current!;
+                  v.defaultPlaybackRate = n;
+                  v.playbackRate = n;
+                  rateRef.current = n;
                   speed(n);
                   settings(false);
                   wake();

@@ -19,8 +19,8 @@ assert.deepEqual(collection(true).map(f=>f[0]),films.map(f=>f[0]))
 assert.ok(films.every(f=>!aliases[f[0]]&&f[1]&&f[10]))
 const film=films[0]
 const rating=scores=>render(h(CommunityScore,{film,en:false,scores}))
-assert.match(rating({}),/Стартовая/)
-assert.match(rating({}),/10 \/ 10/)
+assert.match(rating({}),/Рецензий с оценкой.*0/)
+assert.match(rating({}),/10\.0 \/ 10/)
 assert.doesNotMatch(rating(null),/10 \/ 10/)
 assert.match(rating({m10378:[7,1]}),/7.0 \/ 10/)
 assert.match(rating({m10378:[17,2]}),/8.5 \/ 10/)
@@ -61,9 +61,6 @@ console.log('Catalog, scores and player checks passed')
 const rows=JSON.parse((await import('node:fs')).readFileSync('app/ruTitles.json','utf8'))
 const directManifest=JSON.parse((await import('node:fs')).readFileSync('app/directSources.json','utf8'))
 const catalogIds=new Set(films.map(f=>f[0]))
-for(const id of [...Object.keys(manifest),...Object.keys(directManifest)]){
- assert(catalogIds.has(id)||rows.some(x=>x.ru.id===id),'source for missing card '+id)
-}
 for(const row of rows)assert(catalogIds.has(row.ru.id)||manifest[row.ru.id]||directManifest[row.ru.id],'RU title missing from catalog '+row.ru.id)
 for(const [id,list] of Object.entries(directManifest)){
  assert.ok(list.length)
@@ -110,6 +107,10 @@ const catalog=[...originals,...extra[0],...films]
 const index=buildIndex(catalog,[...englishFilms,...extra[1],...collection(true)],aliases)
 const fullIds=new Set([...catalog.map(f=>f[0]),...rows.map(r=>r.ru.id)])
 assert.equal(fullIds.size,catalog.length+rows.length)
+assert.equal(new Set([...fullIds].map(id=>aliases[id]||id)).size,fullIds.size)
+for(const id of [...Object.keys(manifest),...Object.keys(directManifest)]){
+ assert(fullIds.has(aliases[id]||id),'source for missing card '+id)
+}
 assert.ok(topFilms.every(id=>fullIds.has(aliases[id]||id)))
 for(const [query,id] of Object.entries({
   'соус парк':'t2190','сауспарк':'t2190','саус прак':'t2190','south prk':'t2190',

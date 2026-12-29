@@ -1,5 +1,9 @@
 "use client";
+import "./graphite.css";
+import { FilmScene } from "./FilmScene";
+import { useRemoteNavigation } from "./remoteNavigation";
 import ArtworkImage from "./ArtworkImage";
+import CatalogPoster from "./CatalogPoster";
 import { pickRecommendations } from "./recommendations";
 import { followLink, episodeLinkTarget } from "./seriesFollow";
 import { queueFlags, useLibrarySync } from "./librarySync";
@@ -23,11 +27,17 @@ import {
   Check,
   Heart,
   ArrowRight,
+  Zap,
+  SlidersHorizontal,
+  MessageCircle,
   Flame,
   Clapperboard,
   Users,
 } from "lucide-react";
-import { WatchPartyRoom, filmToPartyFilm } from "./WatchPartyRoom";
+import dynamic from "next/dynamic";
+import { filmToPartyFilm } from "./partyFilm";
+import smallHero from "./dune-780.webp";
+import largeHero from "./dune-1600.webp";
 import type { PartyFilm } from "./watchParty";
 import { HomeSidebar, FilmReviews } from "./HomeSidebar";
 import { UserProfileModal } from "./UserProfileModal";
@@ -78,18 +88,32 @@ import {
 } from "./library";
 import titles from "./ruTitles.json";
 import { asFilm } from "./catalog";
+import { categoryLabels, genreLabels, titleCategory } from "./catalogMetadata";
+import featuredGenres from "./featuredGenres.json";
+function featuredWithGenres(f: Film, en: boolean): Film {
+  const snapshot = (featuredGenres as Record<string, { id: string; ids: number[]; language: string; country: string }>)[f[0]];
+  if (!snapshot) return f;
+  const { id, ids, language, country } = snapshot;
+  const actual = genreLabels(ids, en);
+  const updated: [...Film] = [...f];
+  updated[3] = titleCategory(id.startsWith("t"), ids, language, country);
+  updated[4] = actual[0] || f[4];
+  updated[13] = actual;
+  return updated;
+}
 import { buildIndex, searchTitles, remoteTitle } from "./search";
 import { playbackFor } from "./library";
+const WatchPartyRoom = dynamic(() => import("./WatchPartyRoom").then(m => m.WatchPartyRoom));
 const Directory = lazy(() => import("./directory"));
 const ruFilms = [
-  ...catalog,
+  ...catalog.map(f => featuredWithGenres(f, false)),
   ...collection(false),
   ...titles.map((x) => asFilm(x.ru, false)),
 ];
 let english: Film[] | undefined;
 function englishCatalog() {
   return (english ??= [
-    ...translated,
+    ...translated.map(f => featuredWithGenres(f, true)),
     ...collection(true),
     ...titles.map((x) => asFilm(x.en, true)),
   ]);
@@ -99,6 +123,22 @@ function getSearchIndex() {
   return (searchIndex ??= buildIndex(ruFilms, englishCatalog(), aliases));
 }
 const codes = new Map(Object.entries(aliases).map(([m, id]) => [id, m]));
+function filmGenres(f: Film) {
+  return f[13] ?? (f[4] ? [f[4]] : []);
+}
+
+function filterGenres(f: Film, en: boolean) {
+  return f[3] === 3 ? [en ? "Anime" : "Аниме", ...filmGenres(f)] : filmGenres(f);
+}
+
+function filmIsSeries(f: Film) {
+  return f[0].startsWith("t") || Boolean(codes.get(f[0])?.startsWith("t")) || f[3] === 2 || f[3] === 5;
+}
+
+function filmLabels(f: Film, en: boolean) {
+  return [...new Set([...categoryLabels(f[3], filmIsSeries(f), en), ...filmGenres(f)])].join(" · ");
+}
+
 function ViewingCard({ film, en, open }: { film: Film; en: boolean; open: (f: Film) => void }) {
   const ref = useRef<HTMLButtonElement>(null);
   const [overview, setOverview] = useState(film[7]);
@@ -120,7 +160,7 @@ function ViewingCard({ film, en, open }: { film: Film; en: boolean; open: (f: Fi
       <ArtworkImage {...artwork(film)} sizes="64px" alt="" />
       <span>
         <strong>{film[1]}</strong>
-        <small>{[film[2], film[4]].filter(Boolean).join(" · ")}</small>
+        <small>{[film[2], filmLabels(film, en)].filter(Boolean).join(" · ")}</small>
         <span className="viewingSynopsis">{film[7] || overview || (en ? "View details" : "Подробнее о фильме")}</span>
       </span>
     </button>
@@ -142,7 +182,7 @@ function UserScore({
   scores: Record<string, [number, number]> | null;
 }) {
   const [sum, count] = scores?.[aliases[film[0]] || film[0]] || [0, 0];
-  const val = count ? (sum / count).toFixed(1) : "10";
+  const val = scores ? (count ? sum / count : 10).toFixed(1) : "—";
   return (
     <span className="score userScore" title="WCinema">
       <b>W</b> {val}
@@ -150,6 +190,7 @@ function UserScore({
   );
 }
 export default function App() {
+  useRemoteNavigation();
   const [navigationReady, setNavigationReady] = useState(false);
   useEffect(() => {
     setNavigationReady(true);
@@ -168,6 +209,13 @@ export default function App() {
     [year, setYear] = useState(""),
     [sort, order] = useState(""),
     [list, show] = useState(0);
+  const [feedTab, setFeedTab] = useState(0);
+  const [largeFeed, setLargeFeed] = useState(false);
+  const [openRows, setOpenRows] = useState<Record<string, boolean>>({});
+  const [expanded, setExpanded] = useState(false);
+  const searchInput = useRef<HTMLInputElement>(null);
+  const [randomMode, setRandomMode] = useState(false);
+  const lastPick = useRef("");
   const about = useRef<HTMLDialogElement>(null);
   const dialog = useRef<HTMLDialogElement>(null);
   const [en, language] = useState(false);
@@ -186,10 +234,17 @@ export default function App() {
   const [person, pickPerson] = useState<Person | null>(null);
   const [mode, section] = useState(0);
   const [playable, setPlayable] = useState(false);
+  const applied = [genre, country, year, sort, playable].filter(Boolean).length;
   const [limit, more] = useState(36);
   const base = en ? englishCatalog() : ruFilms;
-
-  const byId = useMemo(() => new Map(base.map((f) => [f[0], f])), [base]);
+  const byId = useMemo(() => {
+    const index = new Map(base.map(f => [f[0], f]));
+    for (const [alias, id] of Object.entries(aliases)) {
+      const film = index.get(id);
+      if (film) index.set(alias, film);
+    }
+    return index;
+  }, [base]);
   const recent = useViewingFeed(tab === 0 && !selected && !person, en, byId);
 
   const canonical = (f: Film) => byId.get(aliases[f[0]] || f[0]) || f;
@@ -200,7 +255,7 @@ export default function App() {
     ];
     const films = [
       ...new Map(
-        [...base, ...saved, ...trends].map((f) => [f[0], canonical(f)]),
+        [...base, ...saved, ...trends].map(canonical).map((f) => [f[0], f]),
       ).values(),
     ];
     const visible =
@@ -210,11 +265,22 @@ export default function App() {
     const remoteIds = new Set(trends.map((f) => f[0]));
     return { trends, films, visible, remoteIds };
   }, [base, notes, remote.items, tab, byId]);
+  function shuffle() {
+    const previous = selected?.[0] || lastPick.current;
+    const choices = base.filter(film => film[0] !== previous);
+    const film = choices[Math.floor(Math.random() * choices.length)];
+    if (!film) return;
+    lastPick.current = film[0];
+    open(film);
+    setRandomMode(true);
+  }
+
   const [requested, requestWatch] = useState<{
     profile: string;
     item: Watch;
   }>();
   function open(f: Film | null) {
+    setRandomMode(false);
     requestWatch(undefined);
     pickPerson(null);
     selectFilm(f ? canonical(f) : null);
@@ -230,9 +296,14 @@ export default function App() {
   useEffect(() => {
     try {
       const qs = new URLSearchParams(window.location.search);
+      const search = qs.get("q")?.trim().slice(0, 100);
+      if (search) {
+        navigate(1);
+        query(search);
+      }
       const filmId = qs.get("film");
       if (filmId) {
-        const hit = films.find(f => f[0] === filmId);
+        const hit = films.find(f => f[0] === (aliases[filmId] || filmId));
         if (hit) open(hit);
       }
       const code = qs.get("party");
@@ -264,9 +335,12 @@ export default function App() {
   const [details, setDetails] = useState<{
     key: string;
     overview: string;
+    error?: boolean;
     cast?: { id: number; name: string; character: string; photo: string }[];
   } | null>(null);
-  const detailKey = movie?.[0] + "-" + en;
+  const movieId = movie?.[0];
+  const detailKey = movieId + "-" + en;
+  const [detailRetry, retryDetails] = useState(0);
   useEffect(() => {
     try {
       language(localStorage.getItem("wcLang") === "en");
@@ -289,10 +363,10 @@ export default function App() {
       })
       .catch(() => {
         if (!controller.signal.aborted)
-          setDetails({ key: detailKey, overview: movie[7] });
+          setDetails({ key: detailKey, overview: movie[7], error: true });
       });
     return () => controller.abort();
-  }, [detailKey, en]);
+  }, [detailKey, en, detailRetry]);
   function toggleLanguage() {
     language(!en);
     try {
@@ -314,7 +388,7 @@ export default function App() {
     logout,
   } = useAccount();
   const key = account ? "wc1-" + account.id : "wc1";
-  const history = useHistory(key);
+  const history = useHistory(key, !!movie);
   const librarySync = useLibrarySync(key, account?.telegramLinked);
   const related = useMemo(
     () => notesOwner === key ? pickRecommendations(base, history, notes, aliases, en) : null,
@@ -326,12 +400,12 @@ export default function App() {
         history
           .slice()
           .reverse()
-          .map((x) => [x.film[0], x]),
+          .map((x) => [aliases[x.film[0]] || x.film[0], x]),
       ),
     [history],
   );
   const unfinished = history.filter(
-    (x) => !x.done && latest.get(x.film[0]) === x,
+    (x) => !x.done && latest.get(aliases[x.film[0]] || x.film[0]) === x,
   );
   function resume(item: Watch) {
     open(item.film);
@@ -375,6 +449,12 @@ export default function App() {
   );
   const common = { t, en, films, open };
   const hero = films[featured[slide]];
+  const { favorites, family } = useMemo(() => {
+    const ranked = [...films].sort((a, b) => b[5] - a[5]);
+    const picks = [9, 18, 12, 4, 6, 15].map(i => films[i]);
+    const family = ranked.filter(f => filmGenres(f).includes(en ? "Family" : "Семейный") && !picks.includes(f));
+    return { favorites: ranked.filter(f => f[5] > 0), family: [...picks, ...family] };
+  }, [films, en]);
   useEffect(() => {
     try {
       const localData = JSON.parse(localStorage.getItem(key) || "{}");
@@ -398,15 +478,21 @@ export default function App() {
     }
   }, [key, account, serverRatings, librarySync.revision]);
   useEffect(() => {
-    if ((movie || person) && dialog.current) dialog.current.scrollTop = 0;
-    if (movie || person) {
-      dialog.current?.showModal();
-      if (requested && !person)
-        dialog.current
-          ?.querySelector(".player")
-          ?.scrollIntoView({ block: "center" });
-    } else dialog.current?.close();
-  }, [movie, person]);
+    const element = dialog.current;
+    if (!element) return;
+    if (movieId || person) {
+      if (!element.open) element.showModal();
+      if (!person && !requested) {
+        element.querySelector<HTMLElement>(".catalogPlayer > .primary, .filmActions button")?.focus({ preventScroll: true });
+      }
+      element.scrollTop = 0;
+      if (requested && !person) {
+        element.querySelector(".player")?.scrollIntoView({ block: "center" });
+      }
+    } else if (element.open) {
+      element.close();
+    }
+  }, [movieId, person, requested]);
   function update(f: Film, patch: Note) {
     if (!account && ("rating" in patch || "review" in patch)) return;
     if (account && ("rating" in patch || "review" in patch)) {
@@ -431,6 +517,7 @@ export default function App() {
     }
   }
   function navigate(i: number, k = 0) {
+    setExpanded(i === 2);
     showHistory(false);
     go(i);
     section(0);
@@ -461,13 +548,16 @@ export default function App() {
       </button>
     );
   }
-  function card(f: Film) {
+  const cardKinds = en
+    ? ["", "Movie", "Series", "Anime", "Animation", "K-drama"]
+    : ["", "Фильм", "Сериал", "Аниме", "Мультфильм", "Дорама"];
+  function card(f: Film, compact = false) {
     const watched = latest.get(f[0]);
     return (
       <article key={f[0]}>
         <button className="card" onClick={() => open(f)}>
           <div className="poster">
-            <ArtworkImage {...artwork(f)} alt="" />
+            <CatalogPoster film={f} />
             <div className="scorePair">
               <Score film={f} />
               <UserScore film={f} scores={scores} />
@@ -484,20 +574,54 @@ export default function App() {
               </>
             )}
           </div>
-          <strong>{f[1]}</strong>
-          <small>
-            {f[2] || "—"} · {f[4]}
+          <strong title={f[1]}>{f[1]}</strong>
+          <small title={filmLabels(f, en)}>
+            {[f[2] || "—", compact ? cardKinds[f[3]] : filmLabels(f, en)].filter(Boolean).join(" · ")}
+            {compact && f[4] && f[4] !== cardKinds[f[3]] && " · " + f[4]}
           </small>
         </button>
         {save(f)}
       </article>
     );
   }
-  function row(title: string, items: Film[]) {
+  const [rowSizes, setRowSizes] = useState<Record<string, number>>({});
+  useEffect(() => {
+    if (tab !== 0 || !window.IntersectionObserver) return;
+    const observer = new IntersectionObserver(entries => {
+      for (const entry of entries) {
+        if (!entry.isIntersecting) continue;
+        const rail = entry.target.parentElement;
+        if (!rail) continue;
+        observer.unobserve(entry.target);
+        const id = rail.id;
+        const size = rowSizes[id] || 32;
+        const total = Number(rail.dataset.count);
+        if (size < total) {
+          setRowSizes(prev => ({ ...prev, [id]: size + 32 }));
+        } else if (id === "trending" && remote.more && !remote.pending && !remote.error && remote.page < 500) {
+          remote.next();
+        }
+      }
+    }, { rootMargin: "160px 0px" });
+    for (const rail of document.querySelectorAll(".shelf .rail")) {
+      const target = rail.children[Math.max(0, rail.children.length - 8)];
+      if (target) observer.observe(target);
+    }
+    return () => observer.disconnect();
+  }, [tab, rowSizes, trends.length, remote.page, remote.pending, remote.more, remote.error, en]);
+
+  function row(id: string, title: string, items: Film[]) {
+    const expanded = !!openRows[id];
+    const moreTrends = id === "trending" && remote.more && remote.page < 500;
     return (
-      <section>
+      <section className="shelf" data-expanded={expanded}>
         <div className="heading">
           <h2>{title}</h2>
+          <button className="shelfToggle" aria-controls={id} aria-expanded={expanded}
+            onClick={() => setOpenRows(rows => ({ ...rows, [id]: !rows[id] }))}>
+            {expanded ? t("Свернуть", "Collapse") : t("Все", "All") + " · " + items.length + (moreTrends ? "+" : "")}
+            <ChevronRight size={16} />
+          </button>
           <div className="arrows">
             {[-1, 1].map((d) => (
               <button
@@ -505,22 +629,29 @@ export default function App() {
                 aria-label={
                   d < 0 ? t("Назад", "Previous") : t("Вперёд", "Next")
                 }
-                onClick={(e) =>
-                  e.currentTarget
-                    .closest("section")
-                    ?.querySelector(".rail")
-                    ?.scrollBy({
-                      left: d * innerWidth * 0.7,
-                      behavior: "smooth",
-                    })
-                }
+                onClick={() => {
+                  const rail = document.getElementById(id);
+                  if (!rail) return;
+                  const end = rail.scrollWidth - rail.clientWidth;
+                  const next = rail.scrollLeft + d * rail.clientWidth;
+                  const wrap = d > 0 && rail.scrollLeft >= end - 1 && !moreTrends && rail.children.length === items.length;
+                  rail.scrollTo({
+                    left: wrap ? (d > 0 ? 0 : end) : next,
+                    behavior: matchMedia("(prefers-reduced-motion: reduce)").matches ? "instant" : "smooth",
+                  });
+                }}
               >
                 {d < 0 ? <ChevronLeft /> : <ChevronRight />}
               </button>
             ))}
           </div>
         </div>
-        <div className="rail">{items.map(card)}</div>
+        <div className="rail" id={id} data-count={items.length}>
+          {items.slice(0, rowSizes[id] || 32).map(f => card(f, true))}
+        </div>
+        {id === "trending" && remote.error && (
+          <button onClick={remote.next}>{t("Загрузить ещё раз", "Retry")}</button>
+        )}
       </section>
     );
   }
@@ -538,15 +669,11 @@ export default function App() {
             (f) =>
               (tab === 3 || !playable || playbackFor(f[0])) &&
               (tab !== 3 || note(f)[fields[list]]) &&
-              (!kind ||
-                f[3] === kind ||
-                (kind === 2 &&
-                  (f[0].startsWith("t") ||
-                    codes.get(f[0])?.startsWith("t")))) &&
-              (!genre || genre === f[4]) &&
+              (!kind || (kind === 1 ? !filmIsSeries(f) : kind === 2 ? filmIsSeries(f) : f[3] === kind)) &&
+              (!genre || filterGenres(f, en).includes(genre)) &&
               (!country || country === f[9]) &&
               (!year || year === String(f[2])) &&
-              (!matches || remoteIds.has(f[0]) || matches.has(f[0])),
+              (!matches || remoteIds.has(f[0]) || matches.has(f[0]) || matches.has(codes.get(f[0]) || "")),
           )
           .sort((a, b) =>
             sort === t("По рейтингу", "Top rated")
@@ -602,21 +729,14 @@ export default function App() {
           .sort((a, b) => (note(b).time || 0) - (note(a).time || 0));
   return (
     <>
-      <header>
+      <header className={tab <= 3 ? "graphite-header" : undefined}>
         <button
           className="logo"
           onClick={() => navigate(0)}
           aria-label="WCinema"
         >
-          <svg width="45" height="36" viewBox="0 0 46 36" fill="none">
-            <path
-              d="M4 5L14 30L23 10L32 30L42 5"
-              stroke="#a580ff"
-              strokeWidth="7"
-              strokeLinejoin="round"
-            />
-          </svg>
-          Cinema
+          <img src="/design-brand.svg" width={34} height={34} alt="" />
+          WCinema
         </button>
         <nav>
           {[House, Search, LayoutGrid, Bookmark, Users, UserRound].map((Icon, i) => (
@@ -632,6 +752,11 @@ export default function App() {
           ))}
         </nav>
         <div className="tools">
+          {tab === 0 && (
+            <a className="communityLink" href="#community" aria-label={t("Чат и оценки", "Chat and ratings")} title={t("Чат и оценки", "Chat and ratings")}>
+              <MessageCircle size={19} />
+            </a>
+          )}
           <button
             className="language"
             onClick={toggleLanguage}
@@ -641,17 +766,17 @@ export default function App() {
             <span className={en ? "chosen" : ""}>EN</span>
           </button>
           <button
-            aria-label={t("Случайный фильм", "Shuffle")}
+            aria-label={t("Случайный выбор", "Shuffle")}
+            aria-haspopup="dialog"
             className="random"
-            onClick={() =>
-              open(films[Math.floor(Math.random() * films.length)])
-            }
+            onClick={shuffle}
           >
-            <Shuffle size={18} /> <span>{t("Случайный фильм", "Shuffle")}</span>
+            <Shuffle size={18} /> <span>{t("Случайный выбор", "Shuffle")}</span>
           </button>
+
         </div>
       </header>
-      <main>
+      <main className={tab <= 3 ? "cinema" : undefined} data-tab={tab}>
         {warning && (
           <p>
             {t(
@@ -661,21 +786,24 @@ export default function App() {
           </p>
         )}
         {tab === 0 ? (
-          <div className="homeLayout">
-            <HomeSidebar
-              account={account}
-              films={films}
-              t={t}
-              open={open}
-              revision={revision}
-            />
+          <div className="homeLayout graphite-home">
             <div className="homeMain">
+            <a className="vpnPromo" href="https://wvpn.win/" target="_blank" rel="noopener noreferrer">
+              <img src="/design-brand.svg" alt="" width={28} height={28} />
+              <strong>Wvpn</strong>
+              <span>{t("Наш VPN", "Our VPN")}</span>
+              <b><Zap size={16} fill="currentColor" />{t("Попробовать 3 дня бесплатно", "Try free for 3 days")}</b>
+            </a>
               <div className="hero">
                 <ArtworkImage
                   key={slide}
                   className="scene"
                   fetchPriority="high"
-                  {...artwork(hero, true)}
+                  {...(hero[0] === "15239678" ? {
+                    src: largeHero.src,
+                    srcSet: smallHero.src + " 780w, " + largeHero.src + " 1600w",
+                    sizes: "(max-width: 700px) 92vw, 75vw",
+                  } : artwork(hero, true))}
                   alt=""
                 />
                 <div className="intro">
@@ -689,7 +817,7 @@ export default function App() {
                     <UserScore film={hero} scores={scores} />
                     {hero[2]}
                     <i />
-                    {hero[4]}
+                    {filmLabels(hero, en)}
                     <i />
                     {hero[6]}
                   </div>
@@ -726,14 +854,51 @@ export default function App() {
                 </button>
               </div>
             </div>
+            <div id="community" tabIndex={-1} data-feed={feedTab} data-large={largeFeed}>
+              <div className="feedTools">
+                <div className="feedChoices">
+                  {[t("Чат", "Chat"), t("Оценки", "Ratings"), t("Смотрят", "Watching")].map((label, index) => (
+                    <button key={label} aria-pressed={feedTab === index} onClick={() => setFeedTab(index)}>
+                      {label}
+                    </button>
+                  ))}
+                </div>
+                <button aria-expanded={largeFeed} onClick={() => setLargeFeed(!largeFeed)}>
+                  {largeFeed ? t("Свернуть", "Collapse") : t("Развернуть", "Expand")}
+                  <ChevronRight size={16} />
+                </button>
+              </div>
+              <HomeSidebar
+                account={account}
+                films={films}
+                t={t}
+                open={open}
+                revision={revision}
+              />
+              <aside className="sideBox viewingFeed" aria-labelledby="viewingTitle">
+                <div className="sideHead" id="viewingTitle">
+                  <span><Clapperboard size={17} />{t("Что смотрят зрители", "Recently watched")}</span>
+                </div>
+                {recent.items?.length ? (
+                  <div className="viewingList">
+                    {recent.items.map(f => <ViewingCard key={f[0] + en} film={f} en={en} open={open} />)}
+                  </div>
+                ) : (
+                  <p role="status">{recent.failed
+                    ? t("Не удалось обновить ленту. Попробуем снова через 20 секунд.", "Unable to refresh. Retrying in 20 seconds.")
+                    : recent.items
+                      ? t("Здесь появятся фильмы и сериалы, которые зрители начнут смотреть.", "Films and shows will appear here when someone starts watching.")
+                      : t("Загружаем ленту…", "Loading…")}</p>
+                )}
+              </aside>
+            </div>
             {!!unfinished.length && (
               <section>
                 <div className="watchHeading">
                   <h2>{t("Продолжить просмотр", "Continue watching")}</h2>
                   <button
                     onClick={() => {
-                      navigate(5);
-                      showHistory(true);
+                      navigate(3);
                     }}
                   >
                     {t("История", "History")} →
@@ -743,7 +908,7 @@ export default function App() {
               </section>
             )}
             {row(
-              t("Сейчас в тренде", "Trending now"),
+              "trending", t("Сейчас в тренде", "Trending now"),
               trends.length ? trends : popular.map((i) => films[i]),
             )}
             <div className="chips">
@@ -754,30 +919,15 @@ export default function App() {
               ))}
             </div>
             {row(
-              t("Выбор зрителей", "Audience favorites"),
-              [...films].sort((a, b) => b[5] - a[5]).slice(0, 10),
+              "favorites", t("Выбор зрителей", "Audience favorites"),
+              favorites,
             )}
             {row(
-              t("Для всей семьи", "Family picks"),
-              [9, 18, 12, 4, 6, 15].map((i) => films[i]),
+              "family", t("Для всей семьи", "Family picks"),
+              family,
             )}
             </div>
-            <aside className="sideBox viewingFeed" aria-labelledby="viewingTitle">
-              <div className="sideHead" id="viewingTitle">
-                <span><Clapperboard size={17} />{t("Что смотрят зрители", "Recently watched")}</span>
-              </div>
-              {recent.items?.length ? (
-                <div className="viewingList">
-                  {recent.items.map(f => <ViewingCard key={f[0] + en} film={f} en={en} open={open} />)}
-                </div>
-              ) : (
-                <p role="status">{recent.failed
-                  ? t("Не удалось обновить ленту. Попробуем снова через 20 секунд.", "Unable to refresh. Retrying in 20 seconds.")
-                  : recent.items
-                    ? t("Здесь появятся фильмы и сериалы, которые зрители начнут смотреть.", "Films and shows will appear here when someone starts watching.")
-                    : t("Загружаем ленту…", "Loading…")}</p>
-              )}
-            </aside>
+
           </div>
         ) : (
           <>
@@ -939,7 +1089,7 @@ export default function App() {
                 {tab === 2 && (
                   <div className="chips">
                     {[
-                      t("Каталог", "Catalog") + " · " + base.length,
+                      t("Фильмы и сериалы", "Movies and shows") + " · " + base.length,
                       t("Актёры", "Actors") + " · " + actorCount,
                     ].map((l, i) => (
                       <button
@@ -966,13 +1116,26 @@ export default function App() {
                     {tab === 3 ? (
                       <>
                       {!!history.length && (
-                        <div className="watchHeading">
-                          <button type="button" onClick={() => { showHistory(true); window.scrollTo(0, 0); }}>
-                            {t("История просмотра", "Watch history")} · {history.length} →
-                          </button>
-                        </div>
+                        <section className="recentHistory">
+                          <div className="heading">
+                            <h2>{t("История просмотра", "Watch history")} <small>{history.length}</small></h2>
+                            <div className="arrows">
+                              {[-1, 1].map(direction => (
+                                <button key={direction}
+                                  aria-label={direction < 0 ? t("К началу истории", "Previous") : t("К ранним просмотрам", "Next")}
+                                  onClick={event => {
+                                    const rail = event.currentTarget.closest("section")?.querySelector(".watchList");
+                                    rail?.scrollBy({ left: direction * rail.clientWidth * .85, behavior: "smooth" });
+                                  }}>
+                                  {direction < 0 ? <ChevronLeft /> : <ChevronRight />}
+                                </button>
+                              ))}
+                            </div>
+                          </div>
+                          <History items={history} en={en} onPlay={resume} />
+                        </section>
                       )}
-                      {relatedShelf}
+                      <h2>{t("Мои списки", "My lists")}</h2>
                       <div className="chips">
                         {lists.map((l, i) => (
                           <button
@@ -987,13 +1150,17 @@ export default function App() {
                       </>
                     ) : (
                       <>
-                        <label>
-                          <Search />
+                        <div className="discover">
+                        <div className="queryBar">
+                          <Search size={22} />
                           <input
+                            ref={searchInput}
+                            aria-label={t("Поиск по названию", "Search by title")}
+                            onKeyDown={e => { if (e.key === "Escape") query(""); }}
                             autoFocus={tab === 1}
                             maxLength={100}
                             placeholder={t(
-                              "Название или часть названия",
+                              "Фильм, сериал, аниме или дорама",
                               "Title or part of a title",
                             )}
                             value={q}
@@ -1002,15 +1169,17 @@ export default function App() {
                           {q && (
                             <button
                               aria-label={t("Очистить", "Clear")}
-                              onClick={() => query("")}
+                              onClick={() => { query(""); searchInput.current?.focus(); }}
                             >
                               <X />
                             </button>
                           )}
-                        </label>
+                        </div>
+                        <div className="typeRow">
                         <div className="chips">
                           {types.map((t, i) => (
                             <button
+                              aria-pressed={kind === i}
                               className={kind === i ? "on" : ""}
                               key={t}
                               onClick={() => pick(i)}
@@ -1019,7 +1188,12 @@ export default function App() {
                             </button>
                           ))}
                         </div>
-                        <div className="chips">
+                        <button className="filterToggle" aria-expanded={expanded} aria-controls="filterOptions" onClick={() => setExpanded(!expanded)}>
+                          <SlidersHorizontal size={17} /> {t("Фильтры", "Filters")}{applied > 0 && " · " + applied}
+                        </button>
+                        </div>
+                        <div id="filterOptions" hidden={!expanded}>
+                        <div className="filters">
                           <button
                             aria-pressed={playable}
                             className={playable ? "on" : ""}
@@ -1027,11 +1201,9 @@ export default function App() {
                           >
                             {t("С плеером на русском", "Russian playback")}
                           </button>
-                        </div>
-                        <div className="filters">
                           {filter(
                             t("Жанр", "Genre"),
-                            [...new Set(films.map((f) => f[4]))],
+                            [...new Set(films.flatMap((f) => filterGenres(f, en)))],
                             genre,
                             setGenre,
                           )}
@@ -1058,14 +1230,31 @@ export default function App() {
                             sort,
                             order,
                           )}
-                          <button onClick={() => navigate(tab)}>
+                          <button className="clearFilters" onClick={() => {
+                            pick(0);
+                            setGenre("");
+                            setCountry("");
+                            setYear("");
+                            order("");
+                            setPlayable(false);
+                          }}>
                             {t("Сбросить", "Reset")}
                           </button>
                         </div>
+                        </div>
+                        </div>
                       </>
                     )}
+                    {tab !== 3 && (
+                      <h2 className="resultTitle" aria-live="polite">
+                        {text ? t("Результаты поиска", "Search results") :
+                          applied || kind ? t("Подборка", "Selection") :
+                          tab === 1 ? t("Популярное", "Popular") : t("Все тайтлы", "All titles")}
+                        <small>{remote.pending ? "…" : results.length}</small>
+                      </h2>
+                    )}
                     <div className="grid">
-                      {results.slice(0, limit).map(card)}
+                      {results.slice(0, limit).map(f => card(f))}
                     </div>
                     <div ref={loadMoreRef} aria-hidden="true" style={{ height: 1 }} />
                     {results.length > limit ? (
@@ -1106,6 +1295,7 @@ export default function App() {
                             )}
                       </p>
                     )}
+                    {tab === 3 && relatedShelf}
                   </>
                 )}
               </>
@@ -1126,17 +1316,15 @@ export default function App() {
         </footer>
         <dialog className="aboutBox" ref={about} aria-labelledby="aboutTitle">
           <h2 id="aboutTitle">{t("О проекте", "About")} WCinema</h2>
-          <a href="https://www.themoviedb.org/">
-            <img
-              width="40"
-              alt="TMDB"
-              src="https://www.themoviedb.org/assets/v4/logos/v2/blue_square_2-d537fb228cf3ded904ef09b136fe3fec72548ebc1fea3fbbd1ad9e36364db38b.svg"
-            />
-          </a>
-          <p className="attribution">
-            This product uses the TMDB API but is not endorsed or certified by
-            TMDB.
-          </p>
+          <div className="projectLinks">
+            <a href="https://wvpn.win/" target="_blank" rel="noopener noreferrer">
+              {t("Наш VPN Wvpn", "Our VPN Wvpn")} <span>wvpn.win ↗</span>
+            </a>
+            <a href="https://t.me/WCinemaBot" target="_blank" rel="noopener noreferrer">
+              {t("Бот в Telegram", "Telegram bot")} <span>@WCinemaBot ↗</span>
+            </a>
+            <a href="https://wcinema.online/">{t("Сайт", "Website")} <span>wcinema.online ↗</span></a>
+          </div>
           <form method="dialog">
             <button>{t("Закрыть", "Close")}</button>
           </form>
@@ -1144,7 +1332,15 @@ export default function App() {
       </main>
       <dialog
         ref={dialog}
-        onCancel={() => open(null)}
+        className={movie && !person ? "filmDialog" : undefined}
+        aria-labelledby={movie && !person ? "filmTitle" : undefined}
+        onCancel={event => {
+          if (event.defaultPrevented) return;
+          if (person && movie) {
+            event.preventDefault();
+            pickPerson(null);
+          } else open(null);
+        }}
         onClick={(e) => {
           if (e.target === dialog.current) open(null);
         }}
@@ -1159,28 +1355,16 @@ export default function App() {
           />
         ) : (
           movie && (
-            <div key={movie[0]}>
-              <ArtworkImage className="wide" {...artwork(movie, true)} alt="" />
-              <button
-                className="close"
-                aria-label={t("Закрыть", "Close")}
-                onClick={() => open(null)}
-              >
-                <X />
-              </button>
+            <div key={movie[0]} className="filmSheet">
+              <FilmScene shuffle={randomMode ? shuffle : undefined} movie={movie} id={codes.get(movie[0]) || movie[0]} en={en} close={() => open(null)} />
               <div className="body">
-                <h2>{movie[1]}</h2>
+                <div className="filmFacts">
                 <div className="meta">
-                  <Score film={movie} /> TMDB
-                  {movie[2] || "—"} · {movie[4]} · {movie[6]}
+                  <span className="filmScore"><Score film={movie} /> TMDB</span>
+                  {[movie[2] || "—", filmLabels(movie, en), !/^(?:Фильм|Сериал|Movie|TV show)$/.test(movie[6]) && movie[6]].filter(Boolean).join(" · ")}
                 </div>
                 <CommunityScore film={movie} en={en} scores={scores} />
-                <p>
-                  {details?.key === detailKey
-                    ? details.overview ||
-                      t("Описание отсутствует", "No synopsis available")
-                    : movie[7] || t("Загружаем описание…", "Loading synopsis…")}
-                </p>
+                </div>
                 <CardPlayback
                   key={JSON.stringify([key, movie[0]])}
                   requested={
@@ -1199,10 +1383,11 @@ export default function App() {
                     )}
                   </small>
                 )}
-                <div className="chips">
+                <div className="chips filmActions">
                   {[Bookmark, Heart, Check].map((Icon, i) => (
                     <button
                       key={i}
+                      aria-pressed={!!note(movie)[fields[i]]}
                       className={note(movie)[fields[i]] ? "on" : ""}
                       onClick={() =>
                         update(movie, { [fields[i]]: !note(movie)[fields[i]] })
@@ -1229,6 +1414,20 @@ export default function App() {
                     {t("Следить за сериалом в Telegram", "Follow this show in Telegram")}
                   </a>
                 )}
+                <p className="synopsis">
+                  {details?.key === detailKey
+                    ? details.overview ||
+                      t("Описание отсутствует", "No synopsis available")
+                    : movie[7] || t("Загружаем описание…", "Loading synopsis…")}
+                </p>
+                {details?.key === detailKey && details.error && (
+                  <button type="button" className="secondary" onClick={() => {
+                    setDetails(null);
+                    retryDetails(count => count + 1);
+                  }}>
+                    {t("Повторить загрузку описания и актёров", "Retry synopsis and cast")}
+                  </button>
+                )}
                 {details?.key === detailKey && details.cast?.length ? (
                   <div className="cast">
                     <strong>{t("В ролях", "Cast")}</strong>
@@ -1246,6 +1445,7 @@ export default function App() {
                             variant="portrait"
                             className="portrait"
                             src={c.photo ? portrait(c.photo) : undefined}
+                            loading={i < 4 ? "eager" : "lazy"}
                             decoding="async"
                             alt=""
                           />
@@ -1358,6 +1558,40 @@ export default function App() {
           )
         )}
       </dialog>
+      <footer
+        aria-label="Навигация по каталогу"
+        style={{
+          maxWidth: 1200,
+          margin: "48px auto 88px",
+          padding: "20px 24px 0",
+          borderTop: "1px solid rgba(255,255,255,0.08)",
+          fontSize: "0.86rem",
+          color: "#9da5b4",
+          lineHeight: 1.8,
+        }}
+      >
+        <div style={{ display: "flex", flexWrap: "wrap", gap: "8px 16px", marginBottom: 8 }}>
+          <strong style={{ color: "#e6ebf4" }}>WCinema:</strong>
+          <a href="/movies" style={{ color: "#cfd6e4", textDecoration: "none" }}>Фильмы онлайн</a>
+          <a href="/series" style={{ color: "#cfd6e4", textDecoration: "none" }}>Сериалы онлайн</a>
+          <a href="/anime" style={{ color: "#cfd6e4", textDecoration: "none" }}>Аниме онлайн</a>
+          <a href="/doramas" style={{ color: "#cfd6e4", textDecoration: "none" }}>Дорамы онлайн</a>
+        </div>
+        <div style={{ display: "flex", flexWrap: "wrap", gap: "6px 14px" }}>
+          <a href="/genre/boeviki" style={{ color: "#9da5b4", textDecoration: "none" }}>Боевики</a>
+          <a href="/genre/komedii" style={{ color: "#9da5b4", textDecoration: "none" }}>Комедии</a>
+          <a href="/genre/dramy" style={{ color: "#9da5b4", textDecoration: "none" }}>Драмы</a>
+          <a href="/genre/trillery" style={{ color: "#9da5b4", textDecoration: "none" }}>Триллеры</a>
+          <a href="/genre/fantastika" style={{ color: "#9da5b4", textDecoration: "none" }}>Фантастика</a>
+          <a href="/genre/uzhasy" style={{ color: "#9da5b4", textDecoration: "none" }}>Ужасы</a>
+          <a href="/genre/fentezi" style={{ color: "#9da5b4", textDecoration: "none" }}>Фэнтези</a>
+          <a href="/genre/multfilmy" style={{ color: "#9da5b4", textDecoration: "none" }}>Мультфильмы</a>
+          <a href="/genre/kriminal" style={{ color: "#9da5b4", textDecoration: "none" }}>Криминал</a>
+          <a href="/genre/melodramy" style={{ color: "#9da5b4", textDecoration: "none" }}>Мелодрамы</a>
+          <a href="/genre/priklyucheniya" style={{ color: "#9da5b4", textDecoration: "none" }}>Приключения</a>
+          <a href="/genre/detektivy" style={{ color: "#9da5b4", textDecoration: "none" }}>Детективы</a>
+        </div>
+      </footer>
       <UserProfileModal films={films} open={open} t={t} en={en} />
     </>
   );

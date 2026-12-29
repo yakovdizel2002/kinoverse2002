@@ -6,10 +6,9 @@ export default function robots(): MetadataRoute.Robots {
       {
         userAgent: "*",
         allow: "/",
-        disallow: ["/api/", "/player-api/"],
+        disallow: ["/api/", "/player-api/", "/*?party=*", "/*?sort=*", "/*?q=*"],
       },
     ],
     sitemap: "https://wcinema.online/sitemap.xml",
-    host: "https://wcinema.online",
   };
 }

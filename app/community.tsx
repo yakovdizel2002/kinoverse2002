@@ -222,6 +222,7 @@ function TelegramWidget({
 }: {
   onAuth: (user: Record<string, unknown>) => void;
 }) {
+  const [ready, setReady] = useState(false);
   const ref = useRef<HTMLDivElement>(null);
   const callback = useRef(onAuth);
   useEffect(() => { callback.current = onAuth; }, [onAuth]);
@@ -238,13 +239,34 @@ function TelegramWidget({
     s.setAttribute("data-radius", "12");
     s.setAttribute("data-onauth", "__wcOnTgAuth(user)");
     s.setAttribute("data-request-access", "write");
+    function onWidgetMessage(event: MessageEvent) {
+      if (event.origin !== "https://oauth.telegram.org" ||
+          event.source !== el?.querySelector("iframe")?.contentWindow) return;
+      try {
+        const data = typeof event.data === "string" ? JSON.parse(event.data) : event.data;
+        if (data.event === "ready" || data.event === "resize") setReady(true);
+      } catch {
+        // Ignore unrelated iframe messages.
+      }
+    }
+    window.addEventListener("message", onWidgetMessage);
     el.appendChild(s);
     return () => {
+      window.removeEventListener("message", onWidgetMessage);
       delete window.__wcOnTgAuth;
       if (el) el.innerHTML = "";
     };
   }, []);
-  return <div className="tgWidget" ref={ref} />;
+  return (
+    <>
+      <div className="tgWidget" ref={ref} style={ready ? undefined : { position: "absolute", visibility: "hidden", pointerEvents: "none" }} />
+      {!ready && (
+        <a className="tgBtn" href="https://t.me/WCinemaBot?startapp" target="_blank" rel="noopener noreferrer">
+          {document.documentElement.lang === "en" ? "Open WCinema in Telegram" : "Открыть WCinema в Telegram"}
+        </a>
+      )}
+    </>
+  );
 }
 
 export function AuthPanel({

@@ -1872,3 +1872,9 @@ button.userProfileLink {
   font-size: 11px;
   color: #968fad;
 }
+
+.catalogPosterMarker {
+  display: block;
+  position: absolute;
+  inset: 0;
+}

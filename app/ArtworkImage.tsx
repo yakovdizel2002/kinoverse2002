@@ -20,6 +20,7 @@ function ArtworkSource({
   ...props
 }: Props) {
   const [step, setStep] = useState(0);
+  const wide = props.className === "scene" || props.className === "wide";
   const primary = step === 0 && Boolean(src);
   const candidate = primary ? src : step < (src ? 2 : 1) ? fallbackSrc : undefined;
   const placeholder = !candidate;
@@ -27,6 +28,8 @@ function ArtworkSource({
 
   return (
     <img
+      width={wide ? 1600 : variant === "portrait" ? 185 : 342}
+      height={wide ? 900 : variant === "portrait" ? 185 : 513}
       {...props}
       key={step}
       src={candidate || "/artwork/" + variant + "-placeholder.svg"}

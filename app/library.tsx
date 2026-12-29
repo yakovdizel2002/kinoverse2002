@@ -1,7 +1,7 @@
 import ArtworkImage from "./ArtworkImage";
 import { recordWatch, readWatch, clock, part, type Watch } from "./history";
 import { sources, directMirrors, directStreamSources, liveDirectSources, resolveDirectEpisode, resolveSeasonvarSeason, resolveDirectPlaylist, raceDirectPlaylists, isSeries, episodeVoices, playbackRequest, getPlaybackCatalog, playerApi, type CatalogData, type DirectSeason, type StreamSource } from "./playbackCatalog";
-import CinemaPlayer from "./CinemaPlayer";
+import dynamic from "next/dynamic";
 import { reportStart } from "./viewingFeed";
 import { useEffect, useMemo, useState, useRef } from "react";
 import { Play, ChevronLeft, ChevronRight } from "lucide-react";
@@ -9,10 +9,13 @@ import { apiURL, communityURL } from "./endpoints";
 import { asFilm } from "./catalog";
 import { Film, art, artwork, portrait } from "./data";
 
+import titles from "./ruTitles.json";
 import movies from "./movies.json";
 import shows from "./shows.json";
 import links from "./aliases.json";
 import playback from "./playback.json";
+
+const CinemaPlayer = dynamic(() => import("./CinemaPlayer"));
 
 export const aliases: Record<string, string> = links;
 export type Person = [number, string, string, string];
@@ -45,8 +48,14 @@ const openFilmDescriptions: Record<string, [string, string]> = {
   ],
 };
 
+// Featured titles and curated translations already have their own catalog entries.
+const curatedIds = new Set(titles.map(title => title.ru.id));
+const catalogRows = ([...movies, ...shows] as Row[]).filter(
+  ([id]) => !aliases[id] && !curatedIds.has(id),
+);
+
 export function collection(en: boolean) {
-  return ([...movies, ...shows] as Row[]).map(
+  return catalogRows.map(
     ([
       id,
       ru,
@@ -93,6 +102,16 @@ export function Filmography({
   back,
   exclude,
 }: { person: Person; back: () => void; exclude?: string } & Props) {
+  const [bio, setBio] = useState("");
+  useEffect(() => {
+    const ctrl = new AbortController();
+    setBio("");
+    fetch("/api/biography?id=" + person[0] + "&lang=" + (en ? "en" : "ru"), { signal: ctrl.signal })
+      .then(response => response.json())
+      .then(data => { if (!ctrl.signal.aborted) setBio(data.bio || ""); })
+      .catch(() => {});
+    return () => ctrl.abort();
+  }, [person, en]);
   const [known, setKnown] = useState<Person | null>(null);
   useEffect(() => {
     let active = true;
@@ -144,7 +163,14 @@ export function Filmography({
             alt=""
           />
         )}
-        <h2>{profile[en ? 2 : 1]}</h2>
+        <div>
+          <h2>{profile[en ? 2 : 1]}</h2>
+          {bio ? <p>{bio}</p> : !!list?.length && (
+            <p>{en ? "Known for " : "Среди работ — "}
+              {list.slice(0, 3).map(f => "«" + f[1] + "»").join(", ")}.
+            </p>
+          )}
+        </div>
       </div>
       <strong>{en ? "Selected filmography" : "Избранная фильмография"}</strong>
       {failed ? (
@@ -229,18 +255,14 @@ export function CommunityScore({
       <div>
         <strong>
           WCinema ·{" "}
-          {scores ? (count ? (sum / count).toFixed(1) : "10") + " / 10" : "—"}
+          {scores ? (count ? sum / count : 10).toFixed(1) + " / 10" : "—"}
         </strong>
         <small>
           {!scores
             ? en
               ? "Loading or unavailable"
               : "Загрузка или нет связи"
-            : count
-              ? (en ? "Rated reviews" : "Рецензий с оценкой") + " · " + count
-              : en
-                ? "Starting score · No rated reviews yet"
-                : "Стартовая оценка · Пока нет оценок в рецензиях"}
+            : (en ? "Rated reviews" : "Рецензий с оценкой") + " · " + count}
         </small>
       </div>
     </div>
@@ -279,14 +301,14 @@ export function CatalogPlayer({
   requested?: Watch;
 }) {
   const [previous] = useState(
-    () => requested ?? readWatch(profile).find((x) => x.film[0] === film[0]),
+    () => requested ?? readWatch(profile).find((x) => (aliases[x.film[0]] || x.film[0]) === film[0]),
   );
   const [watchRows, setWatchRows] = useState<Watch[]>(() =>
-    readWatch(profile).filter((x) => x.film[0] === film[0]),
+    readWatch(profile).filter((x) => (aliases[x.film[0]] || x.film[0]) === film[0]),
   );
   useEffect(() => {
     const sync = () =>
-      setWatchRows(readWatch(profile).filter((x) => x.film[0] === film[0]));
+      setWatchRows(readWatch(profile).filter((x) => (aliases[x.film[0]] || x.film[0]) === film[0]));
     sync();
     window.addEventListener("wc-history", sync);
     return () => window.removeEventListener("wc-history", sync);
@@ -302,8 +324,10 @@ export function CatalogPlayer({
   const direct = useMemo<StreamSource[]>(() => [...directStreamSources(film[0]), ...liveDirectSources(film), ...directMirrors(film[0])], [film]);
   const [sourceIndex, setSourceIndex] = useState(0);
   const positionRef = useRef(0);
+  const rateRef = useRef(1);
   const directSeasons = useRef<DirectSeason[] | null>(null);
   const directMeta = useRef<string | undefined>(undefined);
+  const catalogAttempted = useRef(false);
   const failedDirect = useRef<Set<number>>(new Set());
   const reportedFailure = useRef(false);
   function reportPlaybackFailure(reason: string) {
@@ -441,8 +465,85 @@ export function CatalogPlayer({
   const voices = data ? episodeVoices(data, season, episode) : [];
 
   const lookup = params.toString();
+  // Warm metadata only. The video request still starts on Play.
   useEffect(() => {
-    if (requested) void activatePlayer();
+    if (credit || requested) return;
+    const controller = new AbortController();
+    const timer = setTimeout(() => {
+      getPlaybackCatalog(lookup, controller.signal).catch(() => {});
+    }, 120);
+    return () => {
+      clearTimeout(timer);
+      controller.abort();
+    };
+  }, [lookup, credit, requested]);
+  function initialSelection(info: CatalogData) {
+      const resume = requested || (previous?.done ? undefined : previous);
+      let sn = 0, ep = 0;
+      if (info.kind === "series") {
+        const selected = info.seasons.find(s => s.number === resume?.season &&
+          s.episodes.includes(resume.episode));
+        if (selected && resume) {
+          sn = selected.number;
+          ep = resume.episode;
+        } else {
+          for (const season of info.seasons) {
+            const first = season.episodes.find(n => !watchMap.get(`${season.number}:${n}`)?.done);
+            if (first !== undefined) {
+              sn = season.number;
+              ep = first;
+              break;
+            }
+          }
+          if (!ep) {
+            sn = info.seasons[0].number;
+            ep = info.seasons[0].episodes[0];
+          }
+        }
+      }
+      const saved = episodeVoices(info, sn, ep).find(x => x.id === previous?.voice);
+      return {sn, ep, saved};
+  }
+  function streamRequestUrl(info: CatalogData, nextSeason: number, nextEpisode: number, nextTranslation: string) {
+      const query = new URLSearchParams(params);
+      query.set("serial", String(info.kind === "series"));
+      query.set("season", String(nextSeason));
+      query.set("episode", String(nextEpisode));
+      query.set("translation", nextTranslation || "auto");
+      if (nextTranslation) query.set("fast", "true");
+      return playerApi + "/api/stream?" + query;
+  }
+  // Resolve the link on intent. Only the actual player requests video bytes.
+  const prepared = useRef<{key: string; until: number; response: Promise<Response | null>} | null>(null);
+  const intent = useRef<AbortController | null>(null);
+  useEffect(() => () => {
+    intent.current?.abort();
+    intent.current = null;
+    prepared.current = null;
+  }, [lookup]);
+  async function prepareStream() {
+    if (credit || requested || intent.current) return;
+    const controller = new AbortController();
+    intent.current = controller;
+    try {
+      const info = await getPlaybackCatalog(lookup, controller.signal);
+      if (!info || controller.signal.aborted || intent.current !== controller) return;
+      const {sn, ep, saved} = initialSelection(info);
+      const key = streamRequestUrl(info, sn, ep, saved?.id || "");
+      const response = fetch(key, {
+        signal: AbortSignal.any([controller.signal, AbortSignal.timeout(9000)]),
+        cache: "no-store",
+      }).then(r => r.ok || r.headers.has("Retry-After") ? r : null).catch(() => null);
+      prepared.current = {key, until: Date.now() + 30000, response};
+    } catch { /* Play can retry an unsuccessful warm-up. */ }
+  }
+  function startPlayback() {
+    catalogAttempted.current = false;
+    failedDirect.current.clear();
+    void activatePlayer(credit ? -1 : direct.length, !credit);
+  }
+  useEffect(() => {
+    if (requested) startPlayback();
   }, [lookup, requested]);
 
   function selectEpisode(
@@ -529,6 +630,7 @@ export function CatalogPlayer({
     nextEpisode: number,
     nextTranslation: string,
     changeVoice = false,
+    fallbackToDirect = false,
   ) {
     switching.current = false;
     if (!changeVoice) backup.current = null;
@@ -542,15 +644,15 @@ export function CatalogPlayer({
     setUnavailable(false);
     if (!changeVoice) updateStream("");
     try {
-      const query = new URLSearchParams(params);
-      query.set("serial", String(info.kind === "series"));
-      query.set("season", String(nextSeason));
-      query.set("episode", String(nextEpisode));
-      query.set("translation", nextTranslation || "auto");
-      if (nextTranslation) query.set("fast", "true");
-      const response = await playbackRequest(playerApi + "/api/stream?" + query, signal);
+      const urlKey = streamRequestUrl(info, nextSeason, nextEpisode, nextTranslation);
+      const warm = prepared.current;
+      prepared.current = null;
+      const ready = warm && warm.key === urlKey && warm.until > Date.now()
+        ? await warm.response : null;
+      if (signal.aborted) return;
+      const response = ready ?? await playbackRequest(urlKey, signal);
       if (response.status === 404) {
-        if (changeVoice) throw Error();
+        if (changeVoice || fallbackToDirect) throw Error();
         reportPlaybackFailure("stream_404");
         setUnavailable(true);
         return;
@@ -563,7 +665,7 @@ export function CatalogPlayer({
       );
       const url = result?.streamUrl || videos.at(-1)?.url || result?.mirrors?.[0]?.url;
       if (!url) {
-        if (changeVoice) throw Error();
+        if (changeVoice || fallbackToDirect) throw Error();
         setUnavailable(true);
         return;
       }
@@ -571,7 +673,7 @@ export function CatalogPlayer({
         setVoiceNotice(en ? "Playing another available audio track" : "Включена другая доступная озвучка");
       setTranslation(result.translation || nextTranslation);
       backup.current = {
-        query: playerApi + "/api/stream?" + query,
+        query: urlKey,
         mirrors: result.mirrors || [],
         tried: new Set([url]),
         position: 0,
@@ -580,6 +682,10 @@ export function CatalogPlayer({
       updateStream(url);
     } catch {
       if (controller.signal.aborted) return;
+      if (fallbackToDirect && direct.length) {
+        void activatePlayer(-1);
+        return;
+      }
       if (changeVoice) {
         setVoiceNotice(en ? "Audio unavailable, kept the current track" : "Озвучка недоступна, оставил текущую");
       } else {
@@ -590,7 +696,7 @@ export function CatalogPlayer({
     }
   }
 
-  async function activatePlayer(index = -1) {
+  async function activatePlayer(index = -1, catalogFirst = false) {
     const raceMode = index < 0;
     if (!raceMode) setSourceIndex(index);
     switching.current = false;
@@ -675,54 +781,48 @@ export function CatalogPlayer({
               return;
             }
           }
-          // All direct sources failed in the race: fall back to Catalog API.
+          if (catalogAttempted.current) {
+            reportPlaybackFailure("all_sources_unavailable");
+            setUnavailable(true);
+            return;
+          }
           setSourceIndex(direct.length);
           void activatePlayer(direct.length);
           return;
         }
         return;
       }
+      if (raceMode && catalogAttempted.current) {
+        setUnavailable(true);
+        return;
+      }
+      catalogAttempted.current = true;
       if (raceMode) setSourceIndex(direct.length);
       directSeasons.current = null;
       const info = await getPlaybackCatalog(lookup, signal);
       if (controller.signal.aborted) return;
       if (!info) {
+        if (catalogFirst && direct.length) {
+          void activatePlayer(-1);
+          return;
+        }
         reportPlaybackFailure("catalog_not_found");
         setUnavailable(true);
         return;
       }
       setData(info);
-      const resume = requested || (previous?.done ? undefined : previous);
-      let sn = 0, ep = 0;
-      if (info.kind === "series") {
-        const selected = info.seasons.find(s => s.number === resume?.season &&
-          s.episodes.includes(resume.episode));
-        if (selected && resume) {
-          sn = selected.number;
-          ep = resume.episode;
-        } else {
-          for (const season of info.seasons) {
-            const first = season.episodes.find(n => !watchMap.get(`${season.number}:${n}`)?.done);
-            if (first !== undefined) {
-              sn = season.number;
-              ep = first;
-              break;
-            }
-          }
-          if (!ep) {
-            sn = info.seasons[0].number;
-            ep = info.seasons[0].episodes[0];
-          }
-        }
-      }
-      const saved = episodeVoices(info, sn, ep).find(x => x.id === previous?.voice);
+      const {sn, ep, saved} = initialSelection(info);
       const voice = saved?.id ?? info.translations[0]?.id ?? "";
       setSeason(sn);
       setEpisode(ep);
       setTranslation(voice);
-      await play(info, sn, ep, saved?.id || "");
+      await play(info, sn, ep, saved?.id || "", false, catalogFirst);
     } catch {
       if (controller.signal.aborted) return;
+      if (catalogFirst && direct.length) {
+        void activatePlayer(-1);
+        return;
+      }
       reportPlaybackFailure("all_sources_unavailable");
       setError(
         en
@@ -737,7 +837,7 @@ export function CatalogPlayer({
   return (
     <div className="player catalogPlayer">
       {!active ? (
-        <button className="primary" onClick={() => { failedDirect.current.clear(); void activatePlayer(-1); }}>
+        <button className="primary" onPointerEnter={prepareStream} onFocus={prepareStream} onClick={startPlayback}>
           <Play size={17} />{" "}
           {previous && !previous.done
             ? (en ? "Resume" : "Продолжить") +
@@ -758,7 +858,7 @@ export function CatalogPlayer({
                   positionRef.current = videoRef.current?.currentTime || positionRef.current;
                   void activatePlayer(Number(event.target.value));
                 }}>
-                  {direct.map((item, index) => <option key={item.source} value={index}>{item.source}{item.quality ? " · " + item.quality : ""}</option>)}
+                  {direct.map((item, index) => <option key={item.source + ":" + index} value={index}>{item.source}{item.quality ? " · " + item.quality : ""}</option>)}
                   <option value={direct.length}>{en ? "Catalog" : "Каталог"}</option>
                 </select>
               </label>
@@ -828,13 +928,14 @@ export function CatalogPlayer({
           {unavailable && (
             <p role="status">
               <span>{en ? "Video is not available yet" : "Видео пока нет"}</span>{" "}
-              <button onClick={() => void activatePlayer()}>{en ? "Retry" : "Повторить"}</button>
+              <button onClick={startPlayback}>{en ? "Retry" : "Повторить"}</button>
             </p>
           )}
           {voiceNotice && <small role="status">{voiceNotice}</small>}
           {stream && (
             <>
               <CinemaPlayer
+                rateRef={rateRef}
                 poster={direct.length ? art(film, true) : undefined}
                 onPlaying={() => {
                   const partId = season + ":" + episode;
@@ -885,6 +986,9 @@ export function CatalogPlayer({
                 }
                 onLoadedMetadata={({ currentTarget }) => {
                   videoRef.current = currentTarget;
+                  if (document.activeElement === document.body || document.activeElement === currentTarget.closest("dialog")) {
+                    currentTarget.closest<HTMLElement>(".wcScreen")?.focus({ preventScroll: true });
+                  }
                   const history = watchMap.get(`${season}:${episode}`);
                   const position = positionRef.current || backup.current?.position ||
                     (!currentTarget.currentTime && !history?.done ? history?.position : 0);
@@ -976,7 +1080,7 @@ export function CatalogPlayer({
         >
           {film[0] === "m9761" ? "CC BY" : "CC BY 3.0"}
         </a>
-        {sourceIndex !== 0 ? null : en ? " · MP4, audio converted to stereo AAC" : " · MP4, звук преобразован в стерео AAC"}
+        {direct[sourceIndex]?.source !== "VPS" ? null : en ? " · MP4, audio converted to stereo AAC" : " · MP4, звук преобразован в стерео AAC"}
       </small>
       )}
     </div>

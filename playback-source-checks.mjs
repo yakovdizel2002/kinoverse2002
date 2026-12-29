@@ -46,12 +46,12 @@ try {
   assert.equal(await video.evaluate(v=>v.currentTime),47);
   await video.dispatchEvent("error");
   await expectSource("/backup.mp4");
-  await page.locator(".catalogControls select").first().selectOption("0");
+  await page.locator(".catalogControls select").first().selectOption({label:"VPS"});
   await expectSource("/open-films/m10378.mp4");
   assert.deepEqual(calls,["title","stream"]);
   await page.evaluate(()=>window.mount("m45745"));
   await watch();
-  await expectSource("/torrent-test/sintel.mp4");
+  await expectSource("/open-films/m45745.mp4");
   assert.equal(await video.count(),1);
   await page.evaluate(()=>window.mount("m140607"));
   await watch();
