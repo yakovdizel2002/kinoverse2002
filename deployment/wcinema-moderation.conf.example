@@ -9,4 +9,4 @@ Environment=WC_FUNCTIONS_URL=https://syxsczmizpmmafcbxhzu.supabase.co/functions/
 # Uvicorn must accept proxy headers only from the actual local Caddy proxy.
 # Preserve the installed service's interpreter, module and port if different.
 ExecStart=
-ExecStart=/opt/wcinema/local-player/.venv/bin/uvicorn server:app --host 127.0.0.1 --port 8000 --proxy-headers --forwarded-allow-ips=127.0.0.1 --ws-max-size=8192
+ExecStart=/opt/wcinema-player/venv/bin/uvicorn server:app --host 127.0.0.1 --port 8000 --proxy-headers --forwarded-allow-ips=127.0.0.1 --ws-max-size=8192
