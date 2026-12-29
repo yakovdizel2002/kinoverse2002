@@ -946,7 +946,7 @@ export function CatalogPlayer({
                 caption={
                   film[1] + (episode ? " · S" + season + " E" + episode : "")
                 }
-                resumeKey={direct.length ? profile + "-play-" + film[0] : JSON.stringify([
+                resumeKey={direct.length && !isSeries(film) ? profile + "-play-" + film[0] : JSON.stringify([
                   "wc-position",
                   profile,
                   film[0],

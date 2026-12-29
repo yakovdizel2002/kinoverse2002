@@ -2,6 +2,7 @@
 
 import { useEffect, useRef, useState, type VideoHTMLAttributes } from "react";
 import type HlsType from "hls.js";
+import PlaybackStats from "./PlaybackStats";
 import {
   Play,
   Pause,
@@ -89,6 +90,7 @@ export default function CinemaPlayer({
     [pip, setPip] = useState(false),
     [mode, setMode] = useState<"inline" | "wide" | "mini">("inline"),
     [quality, resolution] = useState(0);
+  const [showStats, setShowStats] = useState(false);
   const timer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined),
     last = useRef(0);
   const t = (ru: string, eng: string) => (en ? eng : ru);
@@ -579,6 +581,7 @@ export default function CinemaPlayer({
           props.onLoadedMetadata?.(e);
         }}
         onPlaying={(event) => {
+          cancelAutoNext();
           if (!started.current) props.onPlaying?.(event);
           started.current = true;
           setStuck(false);
@@ -651,6 +654,7 @@ export default function CinemaPlayer({
         }}
       />
       <div className="wcCaption">{caption}</div>
+      {showStats && <PlaybackStats video={video} en={en} />}
       {needsSound && (
         <button type="button" className="wcEnableSound" onClick={() => {
           if (video.current) video.current.muted = false;
@@ -713,6 +717,10 @@ export default function CinemaPlayer({
       )}
       {menu && (
         <div className="wcMenu">
+          <button className="wcStatsToggle" type="button" aria-pressed={showStats} onClick={() => {
+            setShowStats(value => !value);
+            settings(false);
+          }}>{t("Статистика видео", "Playback statistics")}</button>
           <strong>
             {t("Скорость", "Speed")} · {quality ? quality + "p" : ""}
           </strong>

@@ -317,3 +317,21 @@ dialog:has(.wcScreen[data-view="wide"]) {
   padding: 0 12px;
   background: #161424ed;
 }
+
+.wcScreen .wcStats {
+  position: absolute;
+  top: 44px;
+  left: 10px;
+  z-index: 3;
+  max-width: calc(100% - 20px);
+  padding: 6px 9px;
+  border-radius: 6px;
+  background: #08080de8;
+  font: 12px/1.6 monospace;
+  pointer-events: none;
+}
+
+.wcScreen .wcMenu .wcStatsToggle {
+  width: auto;
+  max-width: 100%;
+}

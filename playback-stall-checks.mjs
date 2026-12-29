@@ -8,7 +8,7 @@ const bundle = await build({
     import CinemaPlayer from "./app/CinemaPlayer";
     const root=createRoot(document.body.appendChild(document.createElement("main")));
     window.stopTest=()=>root.unmount();
-    root.render(<CinemaPlayer en={false} caption="Test" onStuck={()=>window.count++}/>);
+    root.render(<CinemaPlayer rateRef={{current:1}} en={false} caption="Test" onStuck={()=>window.count++}/>);
   `},
   bundle:true, jsx:"automatic", write:false, define:{"process.env.NODE_ENV":'"production"'}
 });

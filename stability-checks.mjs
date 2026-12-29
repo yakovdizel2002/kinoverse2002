@@ -19,7 +19,7 @@ root.render(<CardPlayback profile="test" en={false} film={["m123","Test",2001,0,
 `},
   bundle:true, jsx:"automatic", write:false, define:{"process.env":"{}"},
 });
-const browser=await chromium.launch({channel:process.env.BROWSER_CHANNEL||"msedge"});
+const browser=await chromium.launch(process.env.CHROME_BIN ? { executablePath: process.env.CHROME_BIN, args: ["--disable-dev-shm-usage"] } : { channel: process.env.BROWSER_CHANNEL || "msedge" });
 try {
   const page=await browser.newPage();
   page.setDefaultTimeout(9500);

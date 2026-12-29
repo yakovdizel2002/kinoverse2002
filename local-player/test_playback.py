@@ -49,6 +49,7 @@ def check_card(browser, base, video_url):
         page.goto(base + "/health")
         page.evaluate("""([name, serial, previous]) => {
           const film = window.fixtureFilm = [serial?"t987654":"m987654",name,2024,0,0,0,""];
+          if (name === "Fresh") localStorage.setItem("test-play-t987654", "20");
           if (previous) localStorage.setItem("wc-history-v1:test", JSON.stringify([{
             film, season:1, episode:previous[0], done:previous[1], position:10,
             duration:65, updated:Date.now(), voice:"1"
@@ -88,8 +89,21 @@ def check_card(browser, base, video_url):
             assert page.evaluate("window.requests.length") == 1
             page.locator(".catalogPlayer > button").click()
             page.wait_for_function("window.frame > 0 && window.elapsed > 0 && document.querySelector('video').currentTime > .1")
-            requests = page.evaluate("window.requests")
+            requests = page.evaluate("window.requests.filter(url => /^\\/api\\/(title|stream)\\?/.test(url))")
             assert len(requests) == 2 and f"episode={expected}&" in requests[1], requests
+            if name == "Fresh":
+                assert page.locator("video").evaluate("v=>v.currentTime") < 5
+            if name == "Movie":
+                page.get_by_role("button", name="Скорость", exact=True).click()
+                page.get_by_role("button", name="Статистика видео", exact=True).click()
+                page.wait_for_function("/Показ кадров\\/с: (1[0-9]|[2-9][0-9])/.test(document.querySelector('.wcStats')?.textContent || '')")
+                assert "Пропущено кадров" in page.locator(".wcStats").inner_text()
+                page.get_by_role("button", name="Скорость", exact=True).click()
+                page.get_by_role("button", name="Статистика видео", exact=True).click()
+                assert page.locator(".wcStats").count() == 0
+                page.get_by_role("button", name="Скорость", exact=True).click()
+                page.get_by_role("button", name="1.5×", exact=True).click()
+                assert page.locator("video").evaluate("v=>v.playbackRate") == 1.5
             if name == "Resume":
                 assert page.locator("video").evaluate("v=>v.currentTime") >= 10
             if name == "Completed":
@@ -145,7 +159,7 @@ def check():
             part = httpx.get(url, headers={"Range":"bytes=1024-2047"}, trust_env=False)
             assert part.status_code == 206 and part.content == media.read_bytes()[1024:2048]
             with sync_playwright() as pw:
-                browser = pw.chromium.launch(channel=os.getenv("BROWSER_CHANNEL"))
+                browser = pw.chromium.launch(executable_path=os.getenv("CHROME_BIN"), channel=os.getenv("BROWSER_CHANNEL"))
                 page = browser.new_page()
                 page.goto(base + "/health")
                 page.evaluate("""async url => {

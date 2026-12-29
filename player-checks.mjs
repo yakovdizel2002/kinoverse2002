@@ -9,12 +9,12 @@ const bundle = await build({
 import {createRoot} from "react-dom/client";
 import CinemaPlayer from "./app/CinemaPlayer";
 import {reportStart} from "./app/viewingFeed";
-window.starts = [];
+window.starts = []; window.nextEpisodes = 0;
 window.fetch = async (_, options) => {
   window.starts.push(JSON.parse(options.body));
   return new Response(null, {status:204});
 };
-createRoot(document.querySelector("dialog")).render(<CinemaPlayer muted en={false} caption="Test" onPlaying={() => reportStart("m10378")}/>)
+createRoot(document.querySelector("dialog")).render(<CinemaPlayer onNextEpisode={() => window.nextEpisodes++} rateRef={{current:1}} muted en={false} caption="Test" onPlaying={() => reportStart("m10378")}/>)
 `,
     resolveDir: process.cwd(),
     loader: "tsx",
@@ -24,9 +24,7 @@ createRoot(document.querySelector("dialog")).render(<CinemaPlayer muted en={fals
   jsx: "automatic",
   write: false,
 });
-const browser = await chromium.launch({
-  channel: process.env.BROWSER_CHANNEL || "msedge",
-});
+const browser = await chromium.launch(process.env.CHROME_BIN ? { executablePath: process.env.CHROME_BIN, args: ["--disable-dev-shm-usage"] } : { channel: process.env.BROWSER_CHANNEL || "msedge" });
 try {
   const p = await browser.newPage({
     isMobile: true,
@@ -90,6 +88,15 @@ try {
       assert.equal(await video.evaluate((v) => v.paused), false);
     }
   }
+  await video.dispatchEvent("ended");
+  await p.getByRole("button", {name:"Отмена", exact:true}).click();
+  assert.equal(await p.locator(".wcAutoNext").count(), 0);
+  await video.dispatchEvent("ended");
+  await video.dispatchEvent("playing");
+  assert.equal(await p.locator(".wcAutoNext").count(), 0);
+  await video.dispatchEvent("ended");
+  await p.getByRole("button", {name:"Смотреть сейчас", exact:true}).click();
+  assert.equal(await p.evaluate(() => window.nextEpisodes), 1);
   console.log("Mobile fullscreen and mini-player fallbacks passed");
 } finally {
   await browser.close();
