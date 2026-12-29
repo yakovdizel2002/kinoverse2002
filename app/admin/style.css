@@ -1,0 +1,127 @@
+.adminPage {
+  max-width: 1200px;
+  margin: auto;
+  padding: 24px;
+  color: #f0edf7;
+}
+.adminPage header,
+.adminActions,
+.adminPagination,
+.adminFilters {
+  display: flex;
+  gap: 12px;
+  flex-wrap: wrap;
+  align-items: center;
+}
+.adminPage header {
+  justify-content: space-between;
+}
+.adminPage h1 {
+  font-size: clamp(24px, 4vw, 36px);
+}
+.adminPage h2 {
+  font-size: 18px;
+  overflow-wrap: anywhere;
+}
+.adminPage nav {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin: 20px 0;
+}
+.adminPage button {
+  padding: 10px 14px;
+  background: #2a2537;
+  border: 1px solid #75608f;
+  border-radius: 10px;
+  color: #fff;
+  cursor: pointer;
+}
+.adminPage button[aria-current="page"],
+.adminPage dialog button:first-child {
+  background: #7042c4;
+}
+.adminPage button:disabled {
+  opacity: 0.5;
+  cursor: default;
+}
+.adminPage input,
+.adminPage textarea,
+.adminPage select {
+  display: block;
+  width: 100%;
+  padding: 10px;
+  border: 1px solid #837393;
+  border-radius: 8px;
+  background: #18151e;
+  color: #fff;
+  box-sizing: border-box;
+}
+.adminPage label {
+  display: grid;
+  gap: 6px;
+}
+.adminPage textarea {
+  min-height: 100px;
+}
+.adminPage .adminFilters {
+  align-items: end;
+  margin-bottom: 20px;
+}
+.adminCard {
+  background: #211d29;
+  border: 1px solid #40364f;
+  border-radius: 12px;
+  padding: 18px;
+  margin: 12px 0;
+}
+.adminMessage {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  max-width: none;
+}
+.adminPage pre {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  max-height: 400px;
+  overflow: auto;
+}
+.adminHint,
+.adminPage small {
+  color: #b9b1c8;
+}
+.adminError {
+  color: #ffb7b7;
+}
+.adminPagination {
+  justify-content: space-between;
+  margin: 24px 0;
+}
+.adminPage dialog {
+  width: min(580px, calc(100vw - 36px));
+  max-height: 85vh;
+  overflow: auto;
+  box-sizing: border-box;
+  border: 1px solid #9471c5;
+  border-radius: 16px;
+  background: #211b2d;
+  color: #fff;
+  padding: 24px;
+}
+.adminPage dialog label {
+  margin: 16px 0;
+}
+.adminPage dialog::backdrop {
+  background: #000b;
+}
+@media (max-width: 600px) {
+  .adminPage {
+    padding: 14px;
+  }
+  .adminFilters label {
+    width: 100%;
+  }
+  .adminActions button {
+    flex: 1;
+  }
+}

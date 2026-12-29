@@ -2,13 +2,15 @@
 import asyncio
 import hmac
 import json
+import logging
 import os
 import secrets
 import time
 from typing import Any
 
-from fastapi import APIRouter, HTTPException, Query, Request, WebSocket, WebSocketDisconnect
+from fastapi import APIRouter, HTTPException, Query, Request, Response, WebSocket, WebSocketDisconnect
 from pydantic import BaseModel, Field
+from moderation import store, identity, client_ip, bearer, require_admin
 
 router = APIRouter(prefix="/api/party", tags=["party"])
 
@@ -31,29 +33,21 @@ _global_chat_lock = asyncio.Lock()
 _global_clients: dict[str, WebSocket] = {}
 
 
-def _load_global_chat() -> list[dict[str, Any]]:
-    try:
-        if os.path.exists(_GLOBAL_CHAT_FILE):
-            with open(_GLOBAL_CHAT_FILE, "r", encoding="utf-8") as fh:
-                data = json.load(fh)
-                if isinstance(data, list):
-                    return data[-_MAX_GLOBAL_CHAT:]
-    except Exception:
-        pass
-    return []
+def _load_global_chat():
+    store.import_legacy(_GLOBAL_CHAT_FILE, "global")
+    return store.visible("global", 100)
 
 
-def _save_global_chat(messages: list[dict[str, Any]]) -> None:
-    try:
-        tmp = _GLOBAL_CHAT_FILE + ".tmp"
-        with open(tmp, "w", encoding="utf-8") as fh:
-            json.dump(messages[-_MAX_GLOBAL_CHAT:], fh, ensure_ascii=False)
-        os.replace(tmp, _GLOBAL_CHAT_FILE)
-    except Exception:
-        pass
+_global_chat = _load_global_chat()
 
 
-_global_chat: list[dict[str, Any]] = _load_global_chat()
+async def _socket_user(ws, msg):
+    store.check_ip(client_ip(ws))
+    token = msg.get("sessionToken", getattr(ws.state, "session_token", ""))
+    user = await identity(token)
+    ws.state.session_token = token
+    ws.state.user_id = user["id"] if user else None
+    return user
 
 
 async def _broadcast_global(message: dict[str, Any]) -> None:
@@ -173,7 +167,9 @@ class CreateRoomBody(BaseModel):
 
 
 @router.post("/rooms")
-async def create_room(body: CreateRoomBody):
+async def create_room(body: CreateRoomBody, request: Request):
+    store.check_ip(client_ip(request))
+    await identity(bearer(request))
     now = _now()
     async with _rooms_lock:
         _cleanup_rooms_locked(now)
@@ -252,9 +248,9 @@ async def party_ws(
     hostToken: str = Query(default=""),
 ):
     clean = _clean_code(code)
-    cid = (clientId or secrets.token_urlsafe(8))[:48]
-    display_name = (name.strip() or "Гость")[:64]
-    clean_user = username.strip().lstrip("@")[:32] or None
+    cid = secrets.token_urlsafe(12)
+    display_name = "Гость"
+    clean_user = None
 
     await ws.accept()
     async with _rooms_lock:
@@ -266,7 +262,7 @@ async def party_ws(
             return
 
         is_host = bool(hostToken) and hmac.compare_digest(room["hostToken"], hostToken)
-        if is_host or room.get("hostId") is None:
+        if is_host or (not room["hostOnly"] and room.get("hostId") is None):
             room["hostId"] = cid
 
         now = _now()
@@ -292,8 +288,16 @@ async def party_ws(
             msg = await ws.receive_json()
             if not isinstance(msg, dict):
                 continue
+            user = await _socket_user(ws, msg)
+            display_name = user["name"] if user else "Гость"
+            clean_user = user.get("username") if user else None
             event = msg.get("type")
             now = _now()
+            async with _rooms_lock:
+                participant = room["participants"].get(cid)
+                if participant:
+                    participant["name"] = display_name
+                    participant["username"] = clean_user
 
             if event == "ping":
                 await ws.send_json({
@@ -323,6 +327,7 @@ async def party_ws(
                     "text": text,
                     "at": now,
                 }
+                await asyncio.to_thread(store.add, "room:" + clean, chat_item, client_ip(ws), user["id"] if user else None, 2)
                 async with _rooms_lock:
                     if clean not in _rooms:
                         break
@@ -337,6 +342,9 @@ async def party_ws(
                 async with _rooms_lock:
                     if clean not in _rooms:
                         break
+                    if room["hostOnly"] and room.get("hostId") != cid:
+                        await ws.send_json({"type": "error", "detail": "Управление доступно только ведущему"})
+                        continue
                     state = room["state"]
                     if event == "play":
                         pos = msg.get("position")
@@ -389,10 +397,18 @@ async def party_ws(
                         },
                     }
                 await _broadcast(room, update_payload)
+    except HTTPException as exc:
+        await ws.send_json({"type": "error", "detail": exc.detail})
+        await ws.close(code=4403 if exc.status_code == 403 else 4401 if exc.status_code == 401 else 1013)
     except WebSocketDisconnect:
         pass
     except Exception:
-        pass
+        logging.getLogger("wcinema.chat").exception("Chat connection failed")
+        try:
+            await ws.send_json({"type": "error", "detail": "Сообщение не сохранено. Попробуй позже."})
+            await ws.close(code=1011)
+        except RuntimeError:
+            pass
     finally:
         async with _rooms_lock:
             existing = _rooms.get(clean)
@@ -404,7 +420,7 @@ async def party_ws(
                     if existing.get("hostId") == cid:
                         existing["hostId"] = None
                 elif existing.get("hostId") == cid:
-                    existing["hostId"] = next(iter(existing["participants"]))
+                    existing["hostId"] = None if existing["hostOnly"] else next(iter(existing["participants"]))
                 participants = _participants_payload(existing)
                 host_id = existing.get("hostId")
             else:
@@ -421,7 +437,7 @@ async def party_ws(
 @router.get("/global-chat")
 async def get_global_chat():
     async with _global_chat_lock:
-        return {"messages": _global_chat[-50:], "online": len(_global_clients)}
+        return {"messages": store.visible("global"), "online": len(_global_clients)}
 
 
 @router.websocket("/global-chat/ws")
@@ -431,14 +447,14 @@ async def global_chat_ws(
     name: str = Query(default="Гость"),
     username: str = Query(default=""),
 ):
-    cid = (clientId or secrets.token_urlsafe(8))[:48]
-    display_name = (name.strip() or "Гость")[:64]
-    clean_user = username.strip().lstrip("@")[:32] or None
+    cid = secrets.token_urlsafe(12)
+    display_name = "Гость"
+    clean_user = None
 
     await ws.accept()
     async with _global_chat_lock:
         _global_clients[cid] = ws
-        history = list(_global_chat[-50:])
+        history = store.visible("global")
         online = len(_global_clients)
 
     await ws.send_json({"type": "history", "messages": history, "online": online})
@@ -449,6 +465,9 @@ async def global_chat_ws(
             msg = await ws.receive_json()
             if not isinstance(msg, dict):
                 continue
+            user = await _socket_user(ws, msg)
+            display_name = user["name"] if user else "Гость"
+            clean_user = user.get("username") if user else None
             event = msg.get("type")
             if event == "ping":
                 await ws.send_json({"type": "pong", "serverTs": _now()})
@@ -457,8 +476,8 @@ async def global_chat_ws(
                 text = str(msg.get("text", "")).strip()[:500]
                 if not text:
                     continue
-                sender = str(msg.get("name", display_name)).strip()[:64] or display_name
-                sender_user = (str(msg.get("username", clean_user or "")).strip().lstrip("@")[:32] or None)
+                sender = display_name
+                sender_user = clean_user
                 item = {
                     "id": secrets.token_hex(6),
                     "clientId": cid,
@@ -467,16 +486,24 @@ async def global_chat_ws(
                     "text": text,
                     "at": _now(),
                 }
+                await asyncio.to_thread(store.add, "global", item, client_ip(ws), user["id"] if user else None, 2)
                 async with _global_chat_lock:
                     _global_chat.append(item)
                     if len(_global_chat) > _MAX_GLOBAL_CHAT:
                         del _global_chat[:-_MAX_GLOBAL_CHAT]
-                    _save_global_chat(_global_chat)
                 await _broadcast_global({"type": "chat", "message": item})
+    except HTTPException as exc:
+        await ws.send_json({"type": "error", "detail": exc.detail})
+        await ws.close(code=4403 if exc.status_code == 403 else 4401 if exc.status_code == 401 else 1013)
     except WebSocketDisconnect:
         pass
     except Exception:
-        pass
+        logging.getLogger("wcinema.chat").exception("Chat connection failed")
+        try:
+            await ws.send_json({"type": "error", "detail": "Сообщение не сохранено. Попробуй позже."})
+            await ws.close(code=1011)
+        except RuntimeError:
+            pass
     finally:
         async with _global_chat_lock:
             if _global_clients.get(cid) is ws:
@@ -496,26 +523,12 @@ _review_writer = asyncio.Lock()
 _review_ips = {}
 
 
-def _load_guest_reviews() -> list[dict[str, Any]]:
-    try:
-        if os.path.exists(_GUEST_REVIEWS_FILE):
-            with open(_GUEST_REVIEWS_FILE, "r", encoding="utf-8") as fh:
-                data = json.load(fh)
-                if isinstance(data, list):
-                    return data[-_MAX_GUEST_REVIEWS:]
-    except Exception:
-        pass
-    return []
+def _load_guest_reviews():
+    store.import_legacy(_GUEST_REVIEWS_FILE, "reviews")
+    return store.visible("reviews", 200)
 
 
-def _save_guest_reviews(items: list[dict[str, Any]]) -> None:
-    tmp = _GUEST_REVIEWS_FILE + ".tmp"
-    with open(tmp, "w", encoding="utf-8") as fh:
-        json.dump(items[-_MAX_GUEST_REVIEWS:], fh, ensure_ascii=False)
-    os.replace(tmp, _GUEST_REVIEWS_FILE)
-
-
-_guest_reviews: list[dict[str, Any]] = _load_guest_reviews()
+_guest_reviews = _load_guest_reviews()
 
 
 class GuestReviewBody(BaseModel):
@@ -526,7 +539,7 @@ class GuestReviewBody(BaseModel):
 @router.get("/reviews")
 async def get_guest_reviews(film: str = Query(default="", max_length=32)):
     async with _guest_reviews_lock:
-        rows = list(reversed(_guest_reviews))
+        rows = list(reversed(store.visible("reviews", 50, film)))
     if film:
         rows = [r for r in rows if r.get("film") == film]
     return {"reviews": rows[:50]}
@@ -546,7 +559,9 @@ async def add_guest_review(payload: GuestReviewBody, request: Request):
         "wc_profiles": {"name": "Гость", "username": "guest"},
         "guest": True,
     }
-    ip = request.client.host if request.client else "unknown"
+    ip = client_ip(request)
+    user = await identity(bearer(request))
+    store.check_ip(ip)
     def normalized(body):
         return " ".join(body.casefold().split())
 
@@ -560,8 +575,76 @@ async def add_guest_review(payload: GuestReviewBody, request: Request):
             if any(normalized(row.get("body", "")) == normalized(text) for row in _guest_reviews):
                 raise HTTPException(409, "Такая рецензия уже есть")
             snapshot = (_guest_reviews + [item])[-_MAX_GUEST_REVIEWS:]
-        await asyncio.to_thread(_save_guest_reviews, snapshot)
+        await asyncio.to_thread(store.add, "reviews", item, ip, user["id"] if user else None, 45)
         async with _guest_reviews_lock:
             _guest_reviews[:] = snapshot
             _review_ips[ip] = now + 45
+    await _broadcast_global({"type": "reviews_changed"})
     return {"ok": True, "review": item}
+
+
+class ModerationBody(BaseModel):
+    action: str = Field(max_length=40)
+    target: str = Field(min_length=1, max_length=128)
+    reason: str = Field(min_length=1, max_length=500)
+    body: str | None = Field(default=None, max_length=3000)
+    until: float | None = None
+
+
+@router.get("/admin/data")
+async def admin_data(request: Request, response: Response, kind: str = "chat",
+                     page: int = Query(default=0, ge=0, le=10000),
+                     ip: str = Query(default="", max_length=64), q: str = Query(default="", max_length=160),
+                     user_id: int | None = None):
+    await require_admin(request)
+    response.headers["Cache-Control"] = "private, no-store"
+    if kind == "rooms":
+        async with _rooms_lock:
+            return {"items": [{"code": room["code"], "film": room["film"],
+                               "participants": _participants_payload(room), "createdAt": room["createdAt"]}
+                              for room in _rooms.values()]}
+    return await asyncio.to_thread(store.listing, kind, page, ip, q, user_id)
+
+
+@router.post("/admin/change")
+async def admin_change(body: ModerationBody, request: Request, response: Response):
+    admin = await require_admin(request)
+    response.headers["Cache-Control"] = "private, no-store"
+    after = await asyncio.to_thread(store.change, admin["id"], body.action, body.target,
+                                    body.reason, body.body, body.until)
+    if body.action == "ip_ban":
+        clients = list(_global_clients.values())
+        for room in list(_rooms.values()):
+            clients.extend(p["ws"] for p in list(room["participants"].values()))
+        for ws in clients:
+            if client_ip(ws) == body.target:
+                try:
+                    await ws.close(code=4403)
+                except RuntimeError:
+                    pass
+    if after and after.get("scope") == "reviews":
+        await _broadcast_global({"type": "reviews_changed"})
+    if after and "scope" in after:
+        scope = after["scope"]
+        if scope == "global":
+            await _broadcast_global({"type": "history", "messages": store.visible("global"), "online": len(_global_clients)})
+        elif scope.startswith("room:"):
+            room = _rooms.get(scope[5:])
+            if room:
+                room["chat"] = store.visible(scope)
+                await _broadcast(room, {"type": "chat_history", "messages": room["chat"]})
+    return {"ok": True}
+
+
+from avatars import router as avatar_router
+router.include_router(avatar_router)
+
+
+@router.post("/reviews/notify")
+async def notify_reviews(request: Request):
+    user = await identity(bearer(request))
+    if not user:
+        raise HTTPException(401, "Войди в аккаунт")
+    await asyncio.to_thread(store.notify_limit, user["id"])
+    await _broadcast_global({"type": "reviews_changed"})
+    return {"ok": True}

@@ -206,6 +206,7 @@ export function WatchPartyRoom({
             applyRemoteState(ev.state);
           },
           onParticipants: (list) => setParticipants(list),
+          onChatHistory: (messages) => setChat(messages),
           onChat: (msg) => {
             setChat((old) => [...old.slice(-49), msg]);
             if (!chatOpenRef.current) {
@@ -896,7 +897,7 @@ export function WatchPartyRoom({
                 chat.map((m) => (
                   <div key={m.id} className="wpChatMsg">
                     <UserHandleLink name={m.name} username={m.username} />
-                    <span>{m.text}</span>
+                    <span>{m.text}{m.edited && <small> · изменено модератором</small>}</span>
                   </div>
                 ))
               )}

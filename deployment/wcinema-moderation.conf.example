@@ -1,0 +1,12 @@
+# Review the existing wcinema-player service before installing this drop-in.
+# It supplements that service and does not apply to any parser service.
+[Service]
+StateDirectory=wcinema
+StateDirectoryMode=0700
+Environment=WC_MODERATION_DB=/var/lib/wcinema/moderation.sqlite3
+Environment=WC_AVATAR_DIR=/var/lib/wcinema/avatars
+Environment=WC_FUNCTIONS_URL=https://syxsczmizpmmafcbxhzu.supabase.co/functions/v1
+# Uvicorn must accept proxy headers only from the actual local Caddy proxy.
+# Preserve the installed service's interpreter, module and port if different.
+ExecStart=
+ExecStart=/opt/wcinema/local-player/.venv/bin/uvicorn server:app --host 127.0.0.1 --port 8000 --proxy-headers --forwarded-allow-ips=127.0.0.1 --ws-max-size=8192

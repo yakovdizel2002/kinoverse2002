@@ -12,6 +12,7 @@ export type Account = Person & {
   email?: string | null;
   telegramLinked?: boolean;
   telegramId?: number | null;
+  isAdmin?: boolean;
 };
 export type ServerRatings = Record<
   string,
@@ -22,6 +23,7 @@ type Post = {
   body: string;
   rating?: number;
   updated_at: string;
+  moderated_at?: string | null;
   wc_profiles: Person;
   own: boolean;
 };
@@ -40,7 +42,7 @@ declare global {
 }
 const SESSION_KEY = "wc_session_token";
 
-function getSessionToken(): string {
+export function getSessionToken(): string {
   try {
     return localStorage.getItem(SESSION_KEY) || "";
   } catch {
@@ -55,6 +57,15 @@ function setSessionToken(token: string) {
   } catch {
     // Ignore storage errors.
   }
+}
+
+export function notifyReviews() {
+  window.dispatchEvent(new Event("wc-reviews"));
+  window.dispatchEvent(new Event("wc-scores"));
+  void fetch("/player-api/api/party/reviews/notify", {
+    method: "POST", headers: { Authorization: "Bearer " + getSessionToken() },
+    signal: AbortSignal.timeout(8000),
+  }).catch(() => undefined);
 }
 
 export function isMiniApp() {
@@ -662,58 +673,6 @@ function FilmLink({ f, open }: { f: Film; open: Props["open"] }) {
     </button>
   );
 }
-export function Publish({
-  t,
-  film,
-  rating,
-  done,
-}: {
-  t: Text;
-  film: Film;
-  rating?: number;
-  done: () => void;
-}) {
-  const [busy, set] = useState(false),
-    [error, msg] = useState("");
-  return (
-    <>
-      <button
-        type="button"
-        className="publish"
-        disabled={busy}
-        onClick={async (e) => {
-          const body = String(
-            new FormData(e.currentTarget.form!).get("review"),
-          ).trim();
-          if (!body)
-            return msg(t("Сначала напиши отзыв", "Write a review first"));
-          set(true);
-          try {
-            await api("publish", { body, film: film[0], rating });
-            done();
-          } catch {
-            set(false);
-            msg(
-              t(
-                "Не удалось опубликовать. Открой приложение заново.",
-                "Could not post. Reopen the app.",
-              ),
-            );
-          }
-        }}
-      >
-        {t("Опубликовать в общей ленте", "Post to community")}
-      </button>
-      <small>
-        {t(
-          "Все посетители увидят имя, доступные фото и ник, оценку и текст. Новый отзыв заменит предыдущий об этом фильме.",
-          "All visitors can see your name, available photo and username, rating and text. This replaces your previous post for this title.",
-        )}
-      </small>
-      {error && <p role="alert">{error}</p>}
-    </>
-  );
-}
 export function Feed({
   films,
   t,
@@ -774,6 +733,11 @@ export function Feed({
     save([]);
     if (onlyMine && !account) return;
     if (mode !== 2) load();
+  }, [mode, onlyMine, account?.id]);
+  useEffect(() => {
+    const refresh = () => { if (mode !== 2 && (!onlyMine || account)) void load(); };
+    window.addEventListener("wc-reviews", refresh);
+    return () => window.removeEventListener("wc-reviews", refresh);
   }, [mode, onlyMine, account?.id]);
   return (
     <div className="feed">
@@ -849,6 +813,7 @@ export function Feed({
                   <small>TMDB · {post.film}</small>
                 )}
                 <p>{post.body}</p>
+                {post.moderated_at && <small>{t("Изменено модератором", "Edited by a moderator")}</small>}
                 {post.own && (
                   <button
                     disabled={busy}

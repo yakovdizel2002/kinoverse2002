@@ -3,7 +3,7 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { MessageSquare, Send, Star, Users } from "lucide-react";
 import { Film } from "./data";
-import { Account, api } from "./community";
+import { Account, api, getSessionToken } from "./community";
 import { EmojiPicker, UserHandleLink } from "./EmojiPicker";
 
 type ChatMsg = {
@@ -13,6 +13,7 @@ type ChatMsg = {
   username?: string | null;
   text: string;
   at: number;
+  edited?: boolean;
 };
 
 type ReviewPost = {
@@ -21,6 +22,8 @@ type ReviewPost = {
   body: string;
   rating?: number | null;
   updated_at: string;
+  moderated_at?: string | null;
+  edited?: boolean;
   wc_profiles: { name: string; username?: string; photo?: string };
   own?: boolean;
   guest?: boolean;
@@ -37,9 +40,9 @@ function globalChatWsUrl(clientId: string, name: string, username?: string) {
   if (typeof window === "undefined") return "";
   const params = new URLSearchParams({
     clientId,
-    name: name || "Гость",
+    name: "Гость",
   });
-  if (username) params.set("username", username);
+
   if (["localhost", "127.0.0.1"].includes(window.location.hostname)) {
     return `ws://127.0.0.1:8000/api/party/global-chat/ws?${params}`;
   }
@@ -80,8 +83,15 @@ export function HomeSidebar({
   const [messages, setMessages] = useState<ChatMsg[]>([]);
   const [online, setOnline] = useState(0);
   const [text, setText] = useState("");
+  const [chatError, setChatError] = useState("");
   const [connected, setConnected] = useState(false);
   const [reviews, setReviews] = useState<ReviewPost[]>([]);
+  const [reviewTick, setReviewTick] = useState(0);
+  useEffect(() => {
+    const refresh = () => setReviewTick(x => x + 1);
+    window.addEventListener("wc-reviews", refresh);
+    return () => window.removeEventListener("wc-reviews", refresh);
+  }, []);
   const [expanded, setExpanded] = useState<Record<string, boolean>>({});
   const wsRef = useRef<WebSocket | null>(null);
   const listRef = useRef<HTMLDivElement>(null);
@@ -91,6 +101,7 @@ export function HomeSidebar({
   useEffect(() => {
     let closed = false;
     let timer: number | null = null;
+    let heartbeat: number | null = null;
     const displayName = account?.name || t("Гость", "Guest");
 
     const connect = () => {
@@ -101,6 +112,8 @@ export function HomeSidebar({
       wsRef.current = ws;
 
       ws.onopen = () => {
+        ws.send(JSON.stringify({type: "auth", sessionToken: getSessionToken()}));
+        heartbeat = window.setInterval(() => { if (ws.readyState === WebSocket.OPEN) ws.send(JSON.stringify({ type: "ping", sessionToken: getSessionToken() })); }, 15000);
         if (!closed) setConnected(true);
       };
       ws.onmessage = (ev) => {
@@ -111,6 +124,11 @@ export function HomeSidebar({
             setOnline(Number(data.online || 0));
           } else if (data.type === "chat" && data.message) {
             setMessages((old) => [...old.slice(-99), data.message]);
+          } else if (data.type === "reviews_changed") {
+            window.dispatchEvent(new Event("wc-reviews"));
+            window.dispatchEvent(new Event("wc-scores"));
+          } else if (data.type === "error") {
+            setChatError(String(data.detail || "Не удалось отправить сообщение"));
           } else if (data.type === "online") {
             setOnline(Number(data.online || 0));
           }
@@ -118,7 +136,9 @@ export function HomeSidebar({
           // Ignore malformed payloads.
         }
       };
-      ws.onclose = () => {
+      ws.onclose = (event) => {
+        if (heartbeat !== null) window.clearInterval(heartbeat);
+        if (event.code === 4401 || event.code === 4403) { closed = true; setConnected(false); setChatError("Доступ закрыт. Проверь вход или обратись к администратору."); return; }
         if (closed) return;
         setConnected(false);
         timer = window.setTimeout(connect, 2500);
@@ -129,6 +149,7 @@ export function HomeSidebar({
     return () => {
       closed = true;
       if (timer !== null) window.clearTimeout(timer);
+      if (heartbeat !== null) window.clearInterval(heartbeat);
       try {
         wsRef.current?.close();
       } catch {
@@ -167,7 +188,7 @@ export function HomeSidebar({
     return () => {
       cancelled = true;
     };
-  }, [revision]);
+  }, [revision, reviewTick]);
 
   const sendMessage = (e: React.FormEvent) => {
     e.preventDefault();
@@ -178,16 +199,19 @@ export function HomeSidebar({
     wsRef.current.send(
       JSON.stringify({
         type: "chat",
+        sessionToken: getSessionToken(),
         text: trimmed,
         name: account?.name || t("Гость", "Guest"),
         username: account?.username || "",
       }),
     );
     setText("");
+    setChatError("");
   };
 
   return (
     <aside className="homeSidebar">
+      {chatError && <p role="alert">{chatError}</p>}
       <section className="sideBox sideChat">
         <div className="sideHead">
           <span>
@@ -206,7 +230,7 @@ export function HomeSidebar({
             messages.map((m) => (
               <div className="sideChatMsg" key={m.id}>
                 <UserHandleLink name={m.name} username={m.username} />
-                <span>{m.text}</span>
+                <span>{m.text}{m.edited && <small> · изменено модератором</small>}</span>
               </div>
             ))
           )}
@@ -323,13 +347,18 @@ export function FilmReviews({
   const [busy, setBusy] = useState(false);
   const [msg, setMsg] = useState("");
   const [localBump, setLocalBump] = useState(0);
+  useEffect(() => {
+    const refresh = () => setLocalBump(x => x + 1);
+    window.addEventListener("wc-reviews", refresh);
+    return () => window.removeEventListener("wc-reviews", refresh);
+  }, []);
 
   useEffect(() => {
     let cancelled = false;
     setLoading(true);
     const targets = new Set([filmId, aliasId].filter(Boolean));
     Promise.all([
-      api<{ posts: ReviewPost[] }>("feed", { mine: false }).catch(() => ({ posts: [] })),
+      api<{ posts: ReviewPost[] }>("feed", { mine: false, film: aliasId || filmId }).catch(() => ({ posts: [] })),
       fetch(`${partyApiBase()}/reviews?film=${encodeURIComponent(filmId)}`)
         .then((r) => (r.ok ? r.json() : { reviews: [] }))
         .catch(() => ({ reviews: [] })),
@@ -368,6 +397,7 @@ export function FilmReviews({
       setGuestText("");
       setLocalBump((x) => x + 1);
       window.dispatchEvent(new Event("wc-scores"));
+      window.dispatchEvent(new Event("wc-reviews"));
     } catch (err) {
       setMsg(err instanceof Error ? err.message : t("Ошибка отправки", "Error"));
     } finally {
@@ -400,9 +430,10 @@ export function FilmReviews({
               up={false}
             />
             <button type="submit" className="wpBtn accent" disabled={busy || !guestText.trim()}>
-              {busy ? "…" : t("Опубликовать как Гость", "Post as Guest")}
+              {busy ? "…" : t("Опубликовать", "Publish")}
             </button>
           </div>
+          <small>{t("Оставить рецензию на фильм", "Leave a film review")}</small>
           {msg && <small className="authError">{msg}</small>}
         </form>
       )}
@@ -423,6 +454,7 @@ export function FilmReviews({
               {p.rating ? <span className="filmReviewRate">★ {p.rating}/10</span> : null}
             </div>
             <p>{p.body}</p>
+            {(p.moderated_at || p.edited) && <small>{t("Изменено модератором", "Edited by a moderator")}</small>}
             <small>{new Date(p.updated_at).toLocaleString(en ? "en-US" : "ru-RU")}</small>
           </div>
         ))

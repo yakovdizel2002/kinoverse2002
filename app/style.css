@@ -690,6 +690,9 @@ form small {
 }
 .filmLink img {
   width: 42px;
+  height: 63px;
+  flex: 0 0 42px;
+  object-fit: cover;
   border-radius: 6px;
   aspect-ratio: 2/3;
 }
@@ -809,6 +812,7 @@ form small {
 }
 .peopleGrid img {
   width: 86%;
+  height: auto;
   aspect-ratio: 1;
   border-radius: 50%;
   object-fit: cover;
@@ -1878,3 +1882,11 @@ button.userProfileLink {
   position: absolute;
   inset: 0;
 }
+
+.avatarUpload { display: grid; gap: 6px; max-width: 320px; }
+.avatarUpload label { display: grid; gap: 8px; }
+.avatarUpload input { max-width: 100%; }
+.reviewReplace { border: 1px solid #8464b5; padding: 16px; border-radius: 12px; margin-top: 14px; }
+.reviewReplace blockquote { margin: 12px 0; white-space: pre-wrap; overflow-wrap: anywhere; }
+.reviewReplace button + button { margin-left: 12px; }
+.reviewComposer small { display: block; margin-top: 8px; }

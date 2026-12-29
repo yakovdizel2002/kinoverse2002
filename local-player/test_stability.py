@@ -7,6 +7,7 @@ from unittest.mock import patch
 from fastapi.testclient import TestClient
 import server
 import watch_party
+from moderation import Store
 
 
 class Stability(unittest.TestCase):
@@ -158,6 +159,7 @@ class Stability(unittest.TestCase):
 
     def test_reviews(self):
         with tempfile.TemporaryDirectory() as tmp, \
+             patch.object(watch_party, "store", Store(tmp + "/moderation.sqlite3")), \
              patch.object(watch_party, "_GUEST_REVIEWS_FILE", tmp + "/reviews.json"), \
              patch.object(watch_party, "_guest_reviews", []), \
              patch.object(watch_party, "_review_ips", {}), TestClient(server.app) as client:

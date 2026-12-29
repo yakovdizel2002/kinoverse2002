@@ -37,6 +37,12 @@ export function UserProfileModal({
   const [target, setTarget] = useState<ProfileRef | null>(null);
   const [posts, setPosts] = useState<FeedReview[]>([]);
   const [loading, setLoading] = useState(false);
+  const [revision, setRevision] = useState(0);
+  useEffect(() => {
+    const refresh = () => setRevision(x => x + 1);
+    window.addEventListener("wc-reviews", refresh);
+    return () => window.removeEventListener("wc-reviews", refresh);
+  }, []);
 
   useEffect(() => {
     const onOpen = (ev: Event) => {
@@ -65,7 +71,7 @@ export function UserProfileModal({
     const wantedHandle = cleanHandle(target.username);
     const wantedName = (target.name || "").trim().toLowerCase();
 
-    api<{ posts?: FeedReview[] }>("feed", { mine: false })
+    api<{ posts?: FeedReview[] }>("feed", { mine: false, username: wantedHandle || undefined })
       .then((res) => {
         if (cancelled) return;
         const rows = Array.isArray(res.posts) ? res.posts : [];
@@ -91,7 +97,7 @@ export function UserProfileModal({
     return () => {
       cancelled = true;
     };
-  }, [target]);
+  }, [target, revision]);
 
   const stats = useMemo(() => {
     const rated = posts.filter((p) => typeof p.rating === "number" && p.rating > 0);

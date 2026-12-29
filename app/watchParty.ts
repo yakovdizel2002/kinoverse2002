@@ -1,3 +1,4 @@
+import { getSessionToken } from "./community";
 /**
  * WCinema Watch Party client SDK.
  * Pure synchronization engine (REST + WebSocket + NTP clock offset).
@@ -39,6 +40,7 @@ export type PartyChatMessage = {
   username?: string | null;
   text: string;
   at: number;
+  edited?: boolean;
 };
 
 export type PartySnapshot = {
@@ -70,6 +72,7 @@ export type PartyHandlers = {
   onState?: (event: PartyStateEvent) => void;
   onParticipants?: (participants: PartyParticipant[], hostId: string | null) => void;
   onChat?: (message: PartyChatMessage) => void;
+  onChatHistory?: (messages: PartyChatMessage[]) => void;
   onClosed?: () => void;
   onError?: (detail: string) => void;
 };
@@ -231,7 +234,7 @@ export class WatchPartyClient {
 
   private send(payload: object): void {
     if (this.ws && this.ws.readyState === WebSocket.OPEN) {
-      this.ws.send(JSON.stringify(payload));
+      this.ws.send(JSON.stringify({ ...payload, sessionToken: getSessionToken() }));
     }
   }
 
@@ -239,9 +242,9 @@ export class WatchPartyClient {
     this.handlers.onStatus?.(status);
     const params = new URLSearchParams({
       clientId: this.identity.clientId,
-      name: this.identity.name || "Гость",
+      name: "Гость",
     });
-    if (this.identity.username) params.set("username", this.identity.username);
+
     if (this.identity.hostToken) params.set("hostToken", this.identity.hostToken);
 
     const url = `${partyWsBase()}/ws/${encodeURIComponent(this.code.toUpperCase())}?${params}`;
@@ -250,6 +253,7 @@ export class WatchPartyClient {
 
     ws.onopen = () => {
       this.handlers.onStatus?.("connected");
+      this.send({ type: "auth" });
       this.sendPing();
       this.pingTimer = window.setInterval(() => this.sendPing(), 15000);
     };
@@ -288,6 +292,10 @@ export class WatchPartyClient {
         );
         return;
       }
+      if (data.type === "chat_history") {
+        this.handlers.onChatHistory?.((data.messages || []) as PartyChatMessage[]);
+        return;
+      }
       if (data.type === "chat" && data.message) {
         this.handlers.onChat?.(data.message as PartyChatMessage);
         return;
@@ -303,7 +311,11 @@ export class WatchPartyClient {
       }
     };
 
-    ws.onclose = () => {
+    ws.onclose = (event) => {
+      if (event.code === 4401 || event.code === 4403) {
+        this.manualClose = true;
+        this.handlers.onError?.("Доступ закрыт. Проверь вход или обратись к администратору.");
+      }
       this.stopTimers();
       if (this.manualClose) {
         this.handlers.onStatus?.("closed");

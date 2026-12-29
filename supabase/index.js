@@ -1,3 +1,4 @@
+import { adminAction, isAdmin, isBanned } from "./moderation.mjs";
 import { createClient } from "npm:@supabase/supabase-js@2";
 const aliases = new Map(
   Object.entries({
@@ -193,6 +194,7 @@ function publicUser(row) {
     email: row.email || null,
     telegramLinked: Boolean(row.telegram_id),
     telegramId: row.telegram_id || null,
+    isAdmin: isAdmin(row),
   };
 }
 
@@ -252,6 +254,8 @@ async function verifyWidgetData(widget) {
 }
 
 async function createSession(db, userId) {
+  const { data: profile } = await db.from("wc_profiles").select("banned_until").eq("id", userId).single().throwOnError();
+  if (isBanned(profile)) throw Object.assign(new Error("Аккаунт заблокирован"), { status: 403 });
   const token = makeToken();
   const tokenHash = await sha256Hex(token);
   const expiresAt = new Date(Date.now() + SESSION_TTL_MS).toISOString();
@@ -540,7 +544,7 @@ Deno.serve(async (req) => {
           .update({
             name: tg.name,
             username: nextUsername,
-            photo: tg.photo,
+            photo: existing?.photo?.startsWith("/player-api/api/party/avatar/") ? existing.photo : tg.photo,
             updated_at: now,
           })
           .eq("id", existing.id)
@@ -557,7 +561,7 @@ Deno.serve(async (req) => {
             telegram_id: tg.id,
             name: tg.name,
             username: nextUsername,
-            photo: tg.photo,
+            photo: existing?.photo?.startsWith("/player-api/api/party/avatar/") ? existing.photo : tg.photo,
             created_at: now,
             updated_at: now,
           })
@@ -594,6 +598,23 @@ Deno.serve(async (req) => {
       } catch {
         if (data.action !== "feed") return fail(401, "Не удалось проверить подпись Telegram");
       }
+    }
+
+    if (isBanned(meRow)) return fail(403, "Аккаунт заблокирован");
+    if (data.action === "set_avatar") {
+      if (!meRow || !sessionToken) return fail(401);
+      const expected = "/player-api/api/party/avatar/" + meRow.id + ".webp?v=";
+      if (typeof data.photo !== "string" || !data.photo.startsWith(expected) || !/^[a-f0-9]{16}$/.test(data.photo.slice(expected.length))) return fail(400);
+      const { data: updated } = await db.from("wc_profiles").update({ photo: data.photo, updated_at: new Date().toISOString() }).eq("id", meRow.id).select("*").single().throwOnError();
+      return Response.json({ me: publicUser(updated) }, { headers: { ...cors, "Cache-Control": "no-store" } });
+    }
+    if (data.action === "chat_identity") {
+      if (!meRow || !sessionToken) return fail(401, "Войди в аккаунт заново");
+      return Response.json({ me: publicUser(meRow), isAdmin: isAdmin(meRow) }, { headers: { ...cors, "Cache-Control": "no-store" } });
+    }
+    if (data.action === "admin_list" || data.action === "admin_change") {
+      const result = await adminAction(db, meRow, data);
+      return Response.json(result.body, { status: result.status, headers: { ...cors, "Cache-Control": "no-store" } });
     }
 
     if (data.action === "library") {
@@ -713,16 +734,11 @@ Deno.serve(async (req) => {
           (!Number.isInteger(data.rating) || data.rating < 1 || data.rating > 10))
       )
         return fail(400);
-      await db
-        .from("wc_reviews")
-        .upsert({
-          author: me.id,
-          film: data.film,
-          body: data.body.trim(),
-          rating: data.rating || null,
-          updated_at: new Date().toISOString(),
-        })
-        .throwOnError();
+      const { data: published } = await db.rpc("wc_publish_review", {
+        p_author: me.id, p_film: data.film, p_body: data.body.trim(), p_rating: data.rating || null,
+        p_expected: data.expectedPrevious || null,
+      }).throwOnError();
+      return Response.json(published, { headers: { ...cors, "Cache-Control": "no-store" } });
     } else if (data.action === "remove") {
       if (!me) return fail(401);
       data.film = aliases.get(data.film) ?? data.film;
@@ -738,12 +754,23 @@ Deno.serve(async (req) => {
     let q = db
       .from("wc_reviews")
       .select(
-        "author,film,body,rating,updated_at,wc_profiles(name,username,photo)",
+        "author,film,body,rating,updated_at,moderated_at,wc_profiles(name,username,photo)",
       )
+      .is("hidden_at", null)
       .not("body", "is", null)
       .order("updated_at", { ascending: false })
       .limit(40);
     if (data.mine) q = q.eq("author", me.id);
+    if (data.film && data.action === "feed") {
+      const title = aliases.get(data.film) ?? data.film;
+      if (typeof title !== "string" || (!allowed.includes(title) && !FILM_RE.test(title))) return fail(400);
+      q = q.eq("film", title);
+    }
+    if (data.username && data.action === "feed") {
+      const { data: author } = await db.from("wc_profiles").select("id").eq("username", normalizeUsername(data.username)).maybeSingle().throwOnError();
+      if (!author) return Response.json({ me, posts: [] }, { headers: cors });
+      q = q.eq("author", author.id);
+    }
     if (data.before) q = q.lt("updated_at", data.before);
     const { data: rows } = await q.throwOnError();
     return Response.json(
@@ -759,6 +786,6 @@ Deno.serve(async (req) => {
     );
   } catch (err) {
     console.error("wc-community error:", err);
-    return fail(503);
+    return fail(err?.status === 403 ? 403 : 503, err?.status === 403 ? "Аккаунт заблокирован" : undefined);
   }
 });

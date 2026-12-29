@@ -1,5 +1,8 @@
 "use client";
 import "./graphite.css";
+import AvatarUpload from "./AvatarUpload";
+import ReviewComposer from "./ReviewComposer";
+import { api, type Account, type ServerRatings } from "./community";
 import { FilmScene } from "./FilmScene";
 import { useRemoteNavigation } from "./remoteNavigation";
 import ArtworkImage from "./ArtworkImage";
@@ -57,7 +60,6 @@ import {
   Cast,
   Feed,
   Author,
-  Publish,
 } from "./community";
 const catalog = [...originals, ...extra[0]],
   translated = [...englishFilms, ...extra[1]];
@@ -102,7 +104,6 @@ function featuredWithGenres(f: Film, en: boolean): Film {
   return updated;
 }
 import { buildIndex, searchTitles, remoteTitle } from "./search";
-import { playbackFor } from "./library";
 const WatchPartyRoom = dynamic(() => import("./WatchPartyRoom").then(m => m.WatchPartyRoom));
 const Directory = lazy(() => import("./directory"));
 const ruFilms = [
@@ -233,8 +234,7 @@ export default function App() {
   const scores = useScores(revision);
   const [person, pickPerson] = useState<Person | null>(null);
   const [mode, section] = useState(0);
-  const [playable, setPlayable] = useState(false);
-  const applied = [genre, country, year, sort, playable].filter(Boolean).length;
+  const applied = [genre, country, year, sort].filter(Boolean).length;
   const [limit, more] = useState(36);
   const base = en ? englishCatalog() : ruFilms;
   const byId = useMemo(() => {
@@ -526,7 +526,6 @@ export default function App() {
     setGenre("");
     setCountry("");
     setYear("");
-    setPlayable(false);
     order("");
     window.scrollTo(0, 0);
   }
@@ -667,7 +666,6 @@ export default function App() {
       : visible
           .filter(
             (f) =>
-              (tab === 3 || !playable || playbackFor(f[0])) &&
               (tab !== 3 || note(f)[fields[list]]) &&
               (!kind || (kind === 1 ? !filmIsSeries(f) : kind === 2 ? filmIsSeries(f) : f[3] === kind)) &&
               (!genre || filterGenres(f, en).includes(genre)) &&
@@ -995,6 +993,8 @@ export default function App() {
                 )}
                 {account ? (
                   <div className="authMeta">
+                    <AvatarUpload onSaved={user => setAuth(user)} />
+                    {account.isAdmin && <a href="/admin">Администрирование</a>}
                     {account.telegramLinked ? (
                       <span className="authBadge">
                         ✓ {t("Telegram подключён", "Telegram linked")}
@@ -1194,32 +1194,11 @@ export default function App() {
                         </div>
                         <div id="filterOptions" hidden={!expanded}>
                         <div className="filters">
-                          <button
-                            aria-pressed={playable}
-                            className={playable ? "on" : ""}
-                            onClick={() => setPlayable(!playable)}
-                          >
-                            {t("С плеером на русском", "Russian playback")}
-                          </button>
                           {filter(
                             t("Жанр", "Genre"),
                             [...new Set(films.flatMap((f) => filterGenres(f, en)))],
                             genre,
                             setGenre,
-                          )}
-                          {filter(
-                            t("Страна", "Country"),
-                            [...new Set(films.map((f) => f[9]))],
-                            country,
-                            setCountry,
-                          )}
-                          {filter(
-                            t("Год", "Year"),
-                            [...new Set(films.map((f) => String(f[2])))]
-                              .sort()
-                              .reverse(),
-                            year,
-                            setYear,
                           )}
                           {filter(
                             t("Сортировка", "Sort by"),
@@ -1230,13 +1209,26 @@ export default function App() {
                             sort,
                             order,
                           )}
+                          {filter(
+                            t("Год", "Year"),
+                            [...new Set(films.map((f) => String(f[2])))]
+                              .sort()
+                              .reverse(),
+                            year,
+                            setYear,
+                          )}
+                          {filter(
+                            t("Страна", "Country"),
+                            [...new Set(films.map((f) => f[9]))],
+                            country,
+                            setCountry,
+                          )}
                           <button className="clearFilters" onClick={() => {
                             pick(0);
                             setGenre("");
                             setCountry("");
                             setYear("");
                             order("");
-                            setPlayable(false);
                           }}>
                             {t("Сбросить", "Reset")}
                           </button>
@@ -1511,46 +1503,12 @@ export default function App() {
                         </button>
                       ))}
                     </div>
-                    <form
-                      onSubmit={(e) => {
-                        e.preventDefault();
-                        update(movie, {
-                          review: String(
-                            new FormData(e.currentTarget).get("review"),
-                          ).trim(),
-                        });
-                        open(null);
-                        navigate(5);
-                      }}
-                    >
-                      <textarea
-                        name="review"
-                        maxLength={3000}
-                        placeholder={t("Моя рецензия", "My review")}
-                        defaultValue={note(movie).review}
-                      />
-                      <button className="primary">
-                        {t("Сохранить в профиле", "Save to profile")}
-                      </button>
-                      <small>
-                        {t(
-                          "Сохранится в твоём профиле",
-                          "Saved to your profile",
-                        )}
-                      </small>
-                      {account && (
-                        <Publish
-                          film={movie}
-                          t={t}
-                          rating={note(movie).rating}
-                          done={() => {
-                            refresh((x) => x + 1);
-                            open(null);
-                            navigate(5);
-                          }}
-                        />
-                      )}
-                    </form>
+                    <ReviewComposer key={movie[0]} film={movie[0]} initial={note(movie).review} rating={note(movie).rating} en={en}
+                      onPublished={async () => {
+                        const result = await api<{ me: Account; ratings: ServerRatings }>("me");
+                        setAuth(result.me, result.ratings);
+                        refresh(x => x + 1);
+                      }} />
                   </>
                 )}
               </div>
