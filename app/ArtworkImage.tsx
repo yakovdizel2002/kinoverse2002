@@ -28,6 +28,7 @@ function ArtworkSource({
 
   return (
     <img
+      decoding="async"
       width={wide ? 1600 : variant === "portrait" ? 185 : 342}
       height={wide ? 900 : variant === "portrait" ? 185 : 513}
       {...props}

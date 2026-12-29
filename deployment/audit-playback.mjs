@@ -40,7 +40,7 @@ const mod = { exports: {} };
 new Function("module", "exports", "require", bundle.outputFiles[0].text)(mod, mod.exports, createRequire(path.join(root, "package.json")));
 const api = mod.exports;
 const cards = [...new Map(api.cards.map(f => [api.aliases[f[0]] || f[0], f])).values()];
-const fingerprint = createHash("sha256").update(bundle.outputFiles[0].text).digest("hex");
+const fingerprint = createHash("sha256").update("all-resolvers-v2\n" + bundle.outputFiles[0].text).digest("hex");
 await fs.mkdir(output, { recursive: true, mode: 0o700 });
 const lock = await fs.open(path.join(output, "running.lock"), "wx", 0o600);
 await lock.writeFile(String(process.pid));
@@ -106,9 +106,9 @@ async function run(cards, manifest) {
         try {
           const playlist = await api.resolveDirectPlaylist(candidate, AbortSignal.timeout(25000));
           if (!/^https?:\/\//.test(playlist.url || "")) throw Error("Invalid resolver URL");
-          source = candidate.resolver || candidate.source;
-          attempts.push({ source, status: "resolved_metadata" });
-          break;
+          const resolvedSource = candidate.resolver || candidate.source;
+          source ||= resolvedSource;
+          attempts.push({ source: resolvedSource, status: "resolved_metadata" });
         } catch (e) {
           // Never retain resolver messages: they can contain signed URLs/tokens.
           const status = /HTTP\s+(\d{3})/.exec(String(e.message))?.[1];
@@ -121,7 +121,8 @@ async function run(cards, manifest) {
         durationMs: Date.now() - start, checkedAt: new Date().toISOString() };
       await fs.appendFile(resultsPath, JSON.stringify(item) + "\n", { mode: 0o600 });
       results.set(item.id, item); attempted++;
-      await report(manifest, results);
+      // JSONL is checkpointed per card; avoid rewriting a growing CSV thousands of times.
+      if (attempted === 1 || attempted % 25 === 0) await report(manifest, results);
       console.log(`${results.size}/${cards.length} ${item.id} ${item.status}`);
     }
     await report(manifest, results);
@@ -131,14 +132,22 @@ async function run(cards, manifest) {
 async function report(manifest, results) {
   const rows = [...results.values()];
   const unresolved = rows.filter(x => x.status !== "resolved_metadata");
+  const sources = {};
+  for (const row of rows) for (const attempt of row.attempts) {
+    const entry = sources[attempt.source] ||= { checked: 0, resolved: 0, errors: {} };
+    entry.checked++;
+    if (attempt.status === "resolved_metadata") entry.resolved++;
+    else entry.errors[attempt.status] = (entry.errors[attempt.status] || 0) + 1;
+  }
   const summary = { snapshot: manifest.snapshot, fingerprint: manifest.fingerprint,
     total: manifest.total, checked: rows.length, remaining: manifest.total - rows.length,
-    metadataResolved: rows.length - unresolved.length, needsPlaybackCheck: unresolved.length,
+    metadataResolved: rows.length - unresolved.length, needsPlaybackCheck: unresolved.length, sources,
     limitation: "Resolver metadata only. No media downloaded; no browser decoding, CDN access, CORS or every episode verified. Unresolved is not proof of unavailable video." };
   const csv = value => '"' + String(value).replaceAll('"', '""') + '"';
   const files = {
     "summary.json": JSON.stringify(summary, null, 2),
     "needs-check.csv": ["id,title,year,catalog,status", ...unresolved.map(x => [x.id,x.title,x.year,x.catalog,x.status].map(csv).join(","))].join("\n") + "\n",
+    "source-errors.csv": ["id,title,year,source,status", ...rows.flatMap(x => x.attempts.filter(a => a.status !== "resolved_metadata").map(a => [x.id,x.title,x.year,a.source,a.status].map(csv).join(",")))].join("\n") + "\n",
   };
   for (const [name, body] of Object.entries(files)) {
     const dest = path.join(output, name), tmp = dest + ".tmp";

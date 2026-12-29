@@ -547,6 +547,23 @@ export type RaceWinner = {
   latencyMs: number;
 };
 
+// Remember only sources that reached the media playing event, within this tab.
+const successfulSources = new Map<string, string>();
+function sourceKey(source: StreamSource) {
+  return JSON.stringify([source.resolver, source.source, source.embed || source.page || source.url || ""]);
+}
+export function rememberDirectSource(film: string, source: StreamSource) {
+  successfulSources.delete(film);
+  successfulSources.set(film, sourceKey(source));
+  if (successfulSources.size > 64) successfulSources.delete(successfulSources.keys().next().value!);
+}
+export function preferredDirectSource(film: string, sources: StreamSource[]): number | null {
+  const key = successfulSources.get(film);
+  if (!key) return null;
+  const index = sources.findIndex(source => sourceKey(source) === key);
+  return index >= 0 ? index : null;
+}
+
 function isBrowserDirect(source: StreamSource) {
   return !source.resolver || source.resolver === "datavex" || source.resolver === "cinemar";
 }
@@ -555,16 +572,23 @@ async function runRaceBatch(
   batch: { source: StreamSource; index: number }[],
   signal: AbortSignal,
   timeoutMs: number,
+  failed: Set<number>,
 ): Promise<RaceWinner> {
   if (batch.length === 1) {
     const [{ source, index }] = batch;
     const t0 = Date.now();
-    const playlist = await resolveDirectPlaylist(
-      source,
-      AbortSignal.any([signal, AbortSignal.timeout(timeoutMs)]),
-    );
-    if (!playlist?.url) throw new Error("Empty stream URL");
-    return { index, source, playlist, latencyMs: Date.now() - t0 };
+    try {
+      signal.throwIfAborted();
+      const playlist = await resolveDirectPlaylist(
+        source,
+        AbortSignal.any([signal, AbortSignal.timeout(timeoutMs)]),
+      );
+      if (!playlist?.url) throw new Error("Empty stream URL");
+      return { index, source, playlist, latencyMs: Date.now() - t0 };
+    } catch (error) {
+      if (!signal.aborted) failed.add(index);
+      throw error;
+    }
   }
   const raceCtrl = new AbortController();
   const combined = AbortSignal.any([signal, raceCtrl.signal, AbortSignal.timeout(timeoutMs)]);
@@ -573,9 +597,15 @@ async function runRaceBatch(
     return await Promise.any(
       batch.map(async ({ source, index }) => {
         const t0 = Date.now();
-        const playlist = await resolveDirectPlaylist(source, combined);
-        if (!playlist?.url) throw new Error("Empty stream URL");
-        return { index, source, playlist, latencyMs: Date.now() - t0 };
+        try {
+          const playlist = await resolveDirectPlaylist(source, combined);
+          if (!playlist?.url) throw new Error("Empty stream URL");
+          return { index, source, playlist, latencyMs: Date.now() - t0 };
+        } catch (error) {
+          // Losing a successful race is cancellation, not an upstream failure.
+          if (!signal.aborted && !raceCtrl.signal.aborted) failed.add(index);
+          throw error;
+        }
       }),
     );
   } finally {
@@ -601,12 +631,12 @@ export async function raceDirectPlaylists(
 
   if (browserBatch.length) {
     try {
-      return await runRaceBatch(browserBatch, signal, 9000);
+      return await runRaceBatch(browserBatch, signal, 9000, exclude);
     } catch (error) {
       if (signal.aborted || !serverBatch.length) throw error;
     }
   }
-  return runRaceBatch(serverBatch, signal, 20000);
+  return runRaceBatch(serverBatch, signal, 20000, exclude);
 }
 
 export async function resolveSeasonvarSeason(

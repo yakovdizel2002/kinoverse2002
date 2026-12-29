@@ -1,6 +1,6 @@
 import ArtworkImage from "./ArtworkImage";
 import { recordWatch, readWatch, clock, part, type Watch } from "./history";
-import { sources, directMirrors, directStreamSources, liveDirectSources, resolveDirectEpisode, resolveSeasonvarSeason, resolveDirectPlaylist, raceDirectPlaylists, isSeries, episodeVoices, playbackRequest, getPlaybackCatalog, playerApi, type CatalogData, type DirectSeason, type StreamSource } from "./playbackCatalog";
+import { sources, directMirrors, directStreamSources, liveDirectSources, resolveDirectEpisode, resolveSeasonvarSeason, resolveDirectPlaylist, raceDirectPlaylists, rememberDirectSource, preferredDirectSource, isSeries, episodeVoices, playbackRequest, getPlaybackCatalog, playerApi, type CatalogData, type DirectSeason, type StreamSource } from "./playbackCatalog";
 import dynamic from "next/dynamic";
 import { reportStart } from "./viewingFeed";
 import { useEffect, useMemo, useState, useRef } from "react";
@@ -540,7 +540,8 @@ export function CatalogPlayer({
   function startPlayback() {
     catalogAttempted.current = false;
     failedDirect.current.clear();
-    void activatePlayer(credit ? -1 : direct.length, !credit);
+    const preferred = credit ? null : preferredDirectSource(film[0], direct);
+    void activatePlayer(credit ? -1 : preferred ?? direct.length, !credit && preferred === null);
   }
   useEffect(() => {
     if (requested) startPlayback();
@@ -938,6 +939,7 @@ export function CatalogPlayer({
                 rateRef={rateRef}
                 poster={direct.length ? art(film, true) : undefined}
                 onPlaying={() => {
+                  if (sourceIndex < direct.length && direct[sourceIndex]) rememberDirectSource(film[0], direct[sourceIndex]);
                   const partId = season + ":" + episode;
                   if (reported.current !== partId) reportStart(film[0]);
                   reported.current = partId;

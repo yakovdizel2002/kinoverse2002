@@ -23,8 +23,17 @@ try {
   const summary = JSON.parse(await fs.readFile(path.join(temp, "report/summary.json")));
   assert.equal(summary.checked, 2); assert.equal(summary.remaining, 4511);
   assert.equal(summary.metadataResolved, 2);
+  assert.equal(summary.sources.hdrezka.checked, 2);
+  assert.equal(summary.sources.hdrezka.resolved, 2);
+  assert.equal(summary.sources.kinogo.checked, 2);
+  assert.equal(summary.sources.kodik.checked, 2);
   const results = await fs.readFile(path.join(temp, "report/results.jsonl"), "utf8");
   assert.doesNotMatch(results, /PRIVATE|cdn.example|secret/);
   assert.match(results, /resolved_metadata/);
+  for (const line of results.trim().split("\n")) {
+    const row = JSON.parse(line);
+    assert.ok(row.attempts.some(a => a.source === "kodik"), "Must continue after the first successful source");
+  }
+  assert.match(await fs.readFile(path.join(temp, "report/source-errors.csv"), "utf8"), /kodik/);
   console.log("Audit manifest, bounded run, resume, private URL stripping and incomplete counts passed");
 } finally { await fs.rm(temp, { recursive: true, force: true }); }
